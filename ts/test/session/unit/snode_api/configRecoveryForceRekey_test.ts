@@ -17,6 +17,10 @@ import { SnodeAPIRetrieve } from '../../../../session/apis/snode_api/retrieveReq
 import { SnodeNamespaces } from '../../../../session/apis/snode_api/namespaces';
 import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
 import { sleepFor } from '../../../../session/utils/Promise';
+import { stubData } from '../../../test-utils/utils';
+import { ConvoHub } from '../../../../session/conversations';
+import { MessageSender } from '../../../../session/sending/MessageSender';
+import { StoreGroupKeysSubRequest } from '../../../../session/apis/snode_api/SnodeRequestTypes';
 
 const { expect } = chai;
 
@@ -241,8 +245,18 @@ describe('ConfigRecovery force rekey', () => {
     expect(rekeyStub.called).to.be.false;
   });
 
-  it('REFUSES for a kicked or destroyed group', async () => {
+  it('REFUSES for a destroyed group', async () => {
     stubWarranted({ destroyed: true });
+    levelNow();
+
+    expect(await ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk, 'failed')).to.be.false;
+    expect(rekeyStub.called).to.be.false;
+  });
+
+  it('REFUSES for a kicked group', async () => {
+    // Tested apart from destroyed: libSession sets kicked=false on a destroyed group, so each flag
+    // is the only thing that can refuse its own case.
+    stubWarranted({ kicked: true });
     levelNow();
 
     expect(await ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk, 'failed')).to.be.false;
@@ -300,7 +314,14 @@ describe('ConfigRecovery force rekey', () => {
     stubWarranted();
     levelNow();
 
+    let now = 1_000_000;
+    ConfigRecoveryForceRekey.setNowForTesting(() => now);
+
     expect(await ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk, 'failed')).to.be.true;
+    // Past the 24h cooldown, so the cooldown cannot be what refuses the second call: only the
+    // record of a successful rekey this session can.
+    now += 25 * 60 * 60 * 1000;
+    levelNow();
     expect(await ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk, 'failed')).to.be.false;
     expect(rekeyStub.callCount, 'exactly one generation minted').to.be.eq(1);
   });
@@ -373,12 +394,12 @@ describe('ConfigRecovery force rekey', () => {
       return [{ code: 200, body: { messages, more: false, t: 1_700_000_000_000 } }];
     }
 
-    function stubSwarm(answers: Record<string, NodeAnswer>) {
+    function stubSwarm(answers: Record<string, NodeAnswer>, { admin = true } = {}) {
       merged = false;
       Sinon.stub(UserGroupsWrapperActions, 'getGroup').resolves({
         pubkeyHex: groupPk,
-        secretKey: new Uint8Array(64).fill(7),
-        authData: null,
+        secretKey: admin ? new Uint8Array(64).fill(7) : null,
+        authData: admin ? null : new Uint8Array(100).fill(3),
         kicked: false,
         destroyed: false,
       } as any);
@@ -528,6 +549,137 @@ describe('ConfigRecovery force rekey', () => {
 
       expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('barred');
       expect(batchStub.callCount, 'barred, not re-fetched').to.be.eq(3);
+    });
+
+    it('a member whose group is flagged expired: no rekey, and the flag stays raised', async () => {
+      const setExpired = Sinon.stub();
+      Sinon.stub(ConvoHub, 'use').returns({
+        get: () => ({ getIsExpired03Group: () => true, setIsExpired03Group: setExpired }),
+      } as any);
+      stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' }, { admin: false });
+
+      const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+      expect(await lastOutcome(), 'PREMISE: every other precondition holds').to.be.eq('failed');
+      expect(did).to.be.false;
+      expect(rekeyStub.called, 'a member cannot mint a key').to.be.false;
+      expect(setExpired.called, 'and nothing on this path touches the flag').to.be.false;
+    });
+
+    it('the backfill never writes the poll cursor, across a fetch from two nodes', async () => {
+      // The backfill asks with no last_hash, so a cursor written from its results would jump past
+      // messages the poll never consumed. The stubs below are what the poller's own fetch path
+      // needs, so a backfill routed through it would write here rather than fail elsewhere.
+      stubSwarm({ nodeA: 'empty', nodeB: 'has-message', nodeC: 'empty' });
+      Sinon.stub(MetaGroupWrapperActions, 'activeHashes').resolves([]);
+      stubData('getLastHashBySnode').resolves(undefined);
+      const cursorWrites = stubData('updateLastHash').resolves();
+
+      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+
+      expect(nodesAsked(), 'PREMISE: two nodes were asked').to.be.deep.eq(['nodeA', 'nodeB']);
+      expect(merged, 'PREMISE: and the bytes were captured').to.be.true;
+      expect(cursorWrites.called, 'no cursor written by the backfill').to.be.false;
+    });
+
+    it('a partial capture is inconclusive, and barred', async () => {
+      // Two keys hashes we lack; the swarm returns only one of them.
+      const otherHash = 'keyshash2';
+      stubSwarm({ nodeA: 'has-message', nodeB: 'empty', nodeC: 'empty' });
+      (MetaGroupWrapperActions.activeHashesByConfig as Sinon.SinonStub).resolves({
+        groupInfo: [],
+        groupMember: [],
+        groupKeys: [keysHash, otherHash],
+      });
+
+      const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+      expect(merged, 'PREMISE: one of the two was captured').to.be.true;
+      expect(nodesAsked(), 'PREMISE: every node was asked for the other').to.be.deep.eq(nodes);
+      expect(await lastOutcome(), 'some bytes obtained is not a failure').to.be.eq('inconclusive');
+      expect(did).to.be.false;
+      expect(rekeyStub.called).to.be.false;
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'and barred').to.be.eq(
+        'barred'
+      );
+    });
+
+    it('a fresh swarm fetch that throws is inconclusive, never a failure', async () => {
+      stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
+      (SnodePool.getFreshSwarmFor as Sinon.SinonStub).rejects(new Error('no route'));
+
+      const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+      expect(nodesAsked(), 'PREMISE: the cached list was asked in full').to.be.deep.eq(nodes);
+      expect(await lastOutcome(), 'the live swarm was never seen').to.be.eq('inconclusive');
+      expect(did).to.be.false;
+      expect(rekeyStub.called).to.be.false;
+    });
+
+    describe('with the rekey entry replaced by a no-op', () => {
+      // The backfill has to be correct and shippable with the rekey deleted. Every outcome below is
+      // one the backfill alone must produce, so a side effect that only happens on the rekey path
+      // shows up here as a missing effect.
+      beforeEach(() => {
+        Sinon.stub(ConfigRecoveryForceRekey, 'forceRekeyIfPossible').resolves(false);
+      });
+
+      it('another node has the message: captured and persisted', async () => {
+        stubSwarm({ nodeA: 'empty', nodeB: 'has-message', nodeC: 'empty' });
+
+        await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+        expect(await lastOutcome()).to.be.eq('captured');
+        expect(merged).to.be.true;
+        expect(
+          (LibSessionUtil.saveDumpsToDb as unknown as Sinon.SinonStub).calledWith(groupPk),
+          'the dump is saved by the backfill itself'
+        ).to.be.true;
+      });
+
+      it('gone from every node: a failure, and the next poll does not fetch again', async () => {
+        stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
+
+        await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+        expect(await lastOutcome()).to.be.eq('failed');
+        const fetches = batchStub.callCount;
+
+        await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+        expect(await lastOutcome()).to.be.eq('barred');
+        expect(batchStub.callCount, 'barred by the backfill itself').to.be.eq(fetches);
+      });
+
+      it('bytes already held: nothing fetched', async () => {
+        stubSwarm({ nodeA: 'has-message', nodeB: 'has-message', nodeC: 'has-message' });
+        merged = true;
+
+        await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+        expect(await lastOutcome()).to.be.eq('captured');
+        expect(batchStub.called).to.be.false;
+      });
+
+      it('captured bytes are what a later recovery round re-stores', async () => {
+        stubSwarm({ nodeA: 'has-message', nodeB: 'empty', nodeC: 'empty' });
+        Sinon.stub(MetaGroupWrapperActions, 'needsPush').resolves(false);
+        const sendStub = Sinon.stub(MessageSender, 'sendEncryptedDataToSnode').callsFake(
+          async ({ sortedSubRequests }: any) =>
+            sortedSubRequests.map(() => ({ code: 200, body: { hash: 'newhash' } })) as any
+        );
+        Sinon.stub(ConvoHub, 'use').returns({ get: () => undefined } as any);
+
+        await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+        expect(await lastOutcome(), 'PREMISE: captured').to.be.eq('captured');
+        ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+        await ConfigRecovery.recoverIfNeeded(groupPk);
+
+        const keysStores = sendStub
+          .getCalls()
+          .flatMap(c => c.args[0].sortedSubRequests)
+          .filter((r: unknown) => r instanceof StoreGroupKeysSubRequest);
+        expect(keysStores.length).to.be.eq(1);
+      });
     });
 
     it('an inconclusive attempt is barred too, or a dead node means every node every poll', async () => {

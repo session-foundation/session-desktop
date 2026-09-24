@@ -92,6 +92,18 @@ describe('ConfigRecovery (groups)', () => {
     } as any);
   }
 
+  function stubExpiredFlag() {
+    const setExpired = Sinon.stub();
+    Sinon.stub(ConvoHub, 'use').returns({
+      get: () => ({
+        getIsExpired03Group: () => false,
+        setIsExpired03Group: setExpired,
+        commit: Sinon.stub().resolves(),
+      }),
+    } as any);
+    return setExpired;
+  }
+
   function allSubRequestsSent() {
     return sendStub.getCalls().flatMap(c => c.args[0].sortedSubRequests as Array<unknown>);
   }
@@ -143,6 +155,7 @@ describe('ConfigRecovery (groups)', () => {
     // The point is that a missing groupInfo hash says nothing about the keys. An
     // implementation that treats "any group hash missing" as "the group is gone" passes nothing
     // else in this file and fails here.
+    const setExpired = stubExpiredFlag();
     stubGroup();
     detectMissing([INFO_HASH]);
     ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
@@ -155,6 +168,8 @@ describe('ConfigRecovery (groups)', () => {
       memberStoresSent().length,
       'and groupMember was NOT, it claimed no missing hash'
     ).to.be.eq(0);
+    expect(setExpired.calledWith(true), 'and the keys hash is still there, so not expired').to.be
+      .false;
   });
 
   it('one GroupKeys hash missing while another is PRESENT — no re-store, group not expired', async () => {
@@ -264,6 +279,7 @@ describe('ConfigRecovery (groups)', () => {
     // Distinct from every keys hash going missing: there, the keys hashes exist and are gone.
     // Here we never had any, so a missing groupInfo hash must still be recovered normally rather
     // than the absence of keys hashes being read as "the keys are missing".
+    const setExpired = stubExpiredFlag();
     stubGroup({ keysHashes: [] });
     detectMissing([INFO_HASH]);
     ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
@@ -272,6 +288,10 @@ describe('ConfigRecovery (groups)', () => {
 
     expect(ran, 'holding no keys hashes must not block an unrelated recovery').to.be.true;
     expect(infoStoresSent().length).to.be.eq(1);
+    expect(
+      setExpired.calledWith(true),
+      'no keys hashes held is not every keys hash missing, so no banner'
+    ).to.be.false;
   });
 
   it('a non-admin MEMBER re-stores a clean GroupInfo whose hash is missing', async () => {
@@ -473,18 +493,6 @@ describe('ConfigRecovery (groups)', () => {
     expect(setExpired.calledWith(true), 'and having failed, the banner goes up').to.be.true;
   });
 
-  function stubExpiredFlag() {
-    const setExpired = Sinon.stub();
-    Sinon.stub(ConvoHub, 'use').returns({
-      get: () => ({
-        getIsExpired03Group: () => false,
-        setIsExpired03Group: setExpired,
-        commit: Sinon.stub().resolves(),
-      }),
-    } as any);
-    return setExpired;
-  }
-
   it('a failed keys re-store does not raise the banner while a keys hash survives', async () => {
     // Expired means EVERY keys hash is gone. One still on the swarm lets a new device in, whatever
     // happened to the re-store of the other.
@@ -667,6 +675,81 @@ describe('ConfigRecovery (groups)', () => {
       return { hashesStub, keysStub, mergeStub, retrieveStub };
     }
 
+    it('bytes the backfill captured are what recovery re-stores once the swarm loses them', async () => {
+      // Two production steps, nothing fed to a store by hand. The backfill fetches the message
+      // while the swarm still holds it; a later poll's expire response reports it gone; the
+      // recovery round then pushes back exactly the bytes the backfill captured.
+      const node = { pubkey_ed25519: 'ed', ip: '1', port: 1 } as any;
+      const retained: Record<string, Uint8Array> = {};
+      Sinon.stub(UserGroupsWrapperActions, 'getGroup').resolves({
+        pubkeyHex: groupPk,
+        secretKey: new Uint8Array(64).fill(7),
+        authData: null,
+        kicked: false,
+        destroyed: false,
+      } as any);
+      Sinon.stub(MetaGroupWrapperActions, 'needsPush').resolves(false);
+      Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').resolves({
+        groupInfo: [],
+        groupMember: [],
+        groupKeys: [KEYS_HASH],
+      });
+      Sinon.stub(MetaGroupWrapperActions, 'activeKeyMessages').callsFake(async () => ({
+        ...retained,
+      }));
+      Sinon.stub(MetaGroupWrapperActions, 'metaMerge').callsFake(async (_pk, args) => {
+        args.groupKeys?.forEach(m => {
+          retained[m.hash] = m.data;
+        });
+        return args.groupKeys?.length ?? 0;
+      });
+      Sinon.stub(SnodePool, 'getSwarmFor').resolves([node]);
+      Sinon.stub(SnodePool, 'getFreshSwarmFor').resolves([node]);
+      Sinon.stub(ConvoHub, 'use').returns({ get: () => undefined } as any);
+      const batchStub = Sinon.stub(BatchRequests, 'doUnsignedSnodeBatchRequestNoRetries');
+
+      // 1. the swarm still holds it: a wire-shaped retrieve body
+      batchStub.resolves([
+        {
+          code: 200,
+          body: {
+            messages: [
+              { hash: KEYS_HASH, data: 'CQkJ', timestamp: 1_700_000_000_000, expiration: 2e12 },
+            ],
+            more: false,
+            t: 1,
+          },
+        },
+      ]);
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'captured').to.be.eq(
+        'captured'
+      );
+
+      // 2. a later poll: the expire response says the swarm no longer has it
+      batchStub.resolves([
+        { code: 200, body: { messages: [], more: false, t: 1 } },
+        {
+          code: 200,
+          body: { swarm: { snodeA: { expiry: 1, signature: 'sig', updated: [], unchanged: {} } } },
+        },
+      ]);
+      await SnodeAPIRetrieve.retrieveNextMessagesNoRetries(
+        node,
+        groupPk,
+        [{ lastHash: '', namespace: SnodeNamespaces.ClosedGroupKeys }],
+        us,
+        [KEYS_HASH],
+        true
+      );
+      ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+      await ConfigRecovery.recoverIfNeeded(groupPk);
+
+      expect(
+        keysStoresSent().map(r => [...r.encryptedData]),
+        'the captured bytes, verbatim'
+      ).to.be.deep.eq([[9, 9, 9]]);
+    });
+
     it('does nothing when we already hold bytes for every active keys hash', async () => {
       const { retrieveStub } = stubBackfill({ retained: { [KEYS_HASH]: new Uint8Array([1]) } });
 
@@ -824,6 +907,24 @@ describe('ConfigRecovery (groups)', () => {
       expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('barred');
       expect(retrieveStub.callCount, 'the second is barred, not retried').to.be.eq(1);
     });
+  });
+
+  it('a group whose details could not be read is inspected again next round, and re-stored', async () => {
+    // A throw is not a guard verdict, so it must settle nothing: the hash stays retryable.
+    stubGroup();
+    (UserGroupsWrapperActions.getGroup as unknown as Sinon.SinonStub)
+      .onFirstCall()
+      .rejects(new Error('no such group'));
+    detectMissing([INFO_HASH]);
+    ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+
+    expect(await ConfigRecovery.recoverIfNeeded(groupPk), 'PREMISE: round 1 could not inspect').to
+      .be.false;
+    expect(sendStub.called, 'PREMISE: and sent nothing').to.be.false;
+
+    await ConfigRecovery.recoverIfNeeded(groupPk);
+
+    expect(infoStoresSent().length, 'round 2 re-stores it').to.be.eq(1);
   });
 
   it('a KICKED group is not re-stored', async () => {

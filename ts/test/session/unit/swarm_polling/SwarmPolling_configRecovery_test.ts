@@ -432,19 +432,30 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
     expect(sendStub.called, 'and recovery proceeds once we can see the swarm again').to.be.true;
   });
 
-  it('a THROWING inspection must not fail the poll it rides on', async () => {
+  it('a recovery that THROWS must not fail the poll it rides on', async () => {
     // Recovery is a best-effort repair riding on the poll. If a throw escapes into pollOnceForKey it
     // fails the whole poll — no messages processed, no configs merged — and it recurs every poll,
     // because the condition that threw does not clear. That would make the repair destroy the
-    // mechanism it depends on. libSession's push() throws for a config with no encryption keys,
-    // and the inspection is the part that looks like a pure read, which is why it goes unwrapped.
+    // mechanism it depends on. libSession's push() throws for a config with no encryption keys; on
+    // Desktop push() runs in the restore, so that is where this one throws.
+    //
+    // Observable here: the poll completes, its configs merge, its other messages reach decryption,
+    // and no recovery backoff is consumed. The poller keeps no failure count to check.
     retrieveStub.callsFake(
       swarmAnswering({
         [SnodeNamespaces.UserContacts]: {
           messages: [{ hash: 'h1', expiration: 1, data: 'x', timestamp: 1 }],
         },
+        [SnodeNamespaces.Default]: {
+          messages: [{ hash: 'dm1', expiration: 1, data: 'AQID', timestamp: 1 }],
+        },
       })
     );
+    stubData('getSeenMessagesByHashList').resolves([]);
+    const decryptStub = Sinon.stub(
+      libsessionWorker.MultiEncryptWrapperActions,
+      'decryptFor1o1'
+    ).resolves([]);
     const mergeHandler = Sinon.stub(
       SwarmPollingUserConfig,
       'handleUserSharedConfigMessages'
@@ -472,6 +483,10 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
       ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
       'and the poll completed far enough to reach the level-with-swarm marker'
     ).to.be.true;
+    expect(
+      decryptStub.getCalls().some(c => c.args[0].some(m => m.messageHash === 'dm1')),
+      "and the poll's other message still reached decryption"
+    ).to.be.true;
 
     // and the recovery half: nothing barred, nothing consumed, still retryable
     (UserGenericWrapperActions.push as Sinon.SinonStub).resolves({
@@ -488,7 +503,7 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
 
     expect(
       sendStub.called,
-      'a thrown inspection consumed no backoff and barred nothing — the hash is still ours to fix'
+      'a thrown recovery consumed no backoff and barred nothing — the hash is still ours to fix'
     ).to.be.true;
   });
 

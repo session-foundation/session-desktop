@@ -604,6 +604,31 @@ describe('ConfigRecovery', () => {
     ).to.be.eq(expected);
   });
 
+  it('an inspection that THROWS settles nothing: the hash is re-stored next round', async () => {
+    // The inspection reads each variant's active hashes. A throw there is not a guard verdict, so
+    // nothing may be settled on that pass, or a transient worker error would bar the hash for the
+    // whole interval. (push() throwing is the restore's failure, not this one.)
+    const { activeHashesStub } = stubWrappers();
+    let inspectionThrows = true;
+    activeHashesStub.callsFake(async variant => {
+      if (variant === 'ContactsConfig' && inspectionThrows) {
+        throw new Error('worker unavailable');
+      }
+      return variant === 'ContactsConfig' ? [H1, H2] : [];
+    });
+    detectMissing([H2]);
+    ConfigRecovery.markLocalStateLevelWithSwarm(us);
+
+    expect(await ConfigRecovery.recoverIfNeeded(us), 'PREMISE: round 1 inspected nothing').to.be
+      .false;
+    expect(sendStub.called, 'PREMISE: and sent nothing').to.be.false;
+
+    inspectionThrows = false;
+    await ConfigRecovery.recoverIfNeeded(us);
+
+    expect(storeRequestsSent().length, 'round 2 re-stores it').to.be.eq(1);
+  });
+
   it('does nothing when detection reported nothing missing', async () => {
     stubWrappers();
     ConfigRecovery.recordDetection(us, { status: 'conclusive', missingHashes: [] });

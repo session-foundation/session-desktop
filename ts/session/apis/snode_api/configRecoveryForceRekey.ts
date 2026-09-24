@@ -133,7 +133,8 @@ async function forceRekeyIfPossible(
  */
 async function backfillKeysThenRekeyIfNeeded(groupPk: GroupPubkeyType) {
   const backfillThisPoll = await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
-  return forceRekeyIfPossible(groupPk, backfillThisPoll);
+  // through the exported object, so the backfill can be exercised with the rekey replaced
+  return ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk, backfillThisPoll);
 }
 
 function setNowForTesting(fn: () => number) {
