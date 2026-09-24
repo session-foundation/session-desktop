@@ -1100,15 +1100,6 @@ function resetForTesting() {
 }
 
 /**
- * Do we hold the bytes to put this group's keys messages back ourselves?
- *
- * The poller asks before flagging a group expired. "Expired" means not recoverable BY THIS DEVICE,
- * so a device retaining the keys messages must not raise it — it is about to repair the group.
- *
- * Deliberately tolerant: any failure to answer returns false, which keeps the existing behaviour
- * rather than suppressing a flag we cannot justify suppressing.
- */
-/**
  * Which of a group's active keys hashes we hold NO BYTES for.
  *
  * `activeHashesByConfig().groupKeys` names every keys message still active; `activeKeyMessages()`
@@ -1312,6 +1303,15 @@ async function setGroupExpired(groupPk: GroupPubkeyType, expired: boolean) {
   }
 }
 
+/**
+ * Do we hold the bytes to put this group's keys messages back ourselves?
+ *
+ * The poller asks before flagging a group expired. "Expired" means not recoverable BY THIS DEVICE,
+ * so a device retaining the keys messages must not raise it — it is about to repair the group.
+ *
+ * Deliberately tolerant: any failure to answer returns false, which keeps the existing behaviour
+ * rather than suppressing a flag we cannot justify suppressing.
+ */
 async function canRepairGroupKeys(groupPk: GroupPubkeyType) {
   try {
     return !isEmpty(await MetaGroupWrapperActions.activeKeyMessages(groupPk));
