@@ -7,8 +7,7 @@ import {
   type WithMessageHash,
 } from 'libsession_util_nodejs';
 
-import { compact, concat, flatten, isArray, isEmpty, last, omit, sampleSize, uniqBy } from 'lodash';
-import { z } from '../../../util/zod';
+import { compact, concat, flatten, isArray, isEmpty, last, sampleSize, uniqBy } from 'lodash';
 import { Data } from '../../../data/data';
 import * as Receiver from '../../../receiver/receiver';
 import { PubKey } from '../../types';
@@ -34,7 +33,7 @@ import { LibSessionUtil } from '../../utils/libsession/libsession_utils';
 import { MultiEncryptUtils } from '../../utils/libsession/libsession_utils_multi_encrypt';
 import { SnodeNamespace, SnodeNamespaces, SnodeNamespacesUserConfig } from './namespaces';
 import { PollForGroup, PollForLegacy, PollForUs } from './pollingTypes';
-import { SnodeAPIRetrieve } from './retrieveRequest';
+import { retrieveItemWithNamespace, SnodeAPIRetrieve } from './retrieveRequest';
 import { ConfigRecovery } from './configRecovery';
 import { ConfigRecoveryForceRekey } from './configRecoveryForceRekey';
 import { SnodePool } from './snodePool';
@@ -1215,34 +1214,6 @@ export class SwarmPolling {
 
     return displayNameFound;
   }
-}
-
-// zod schema for retrieve items as returned by the snodes
-const retrieveItemSchema = z.object({
-  hash: z.string(),
-  data: z.string(),
-  expiration: z.number().finite(),
-  timestamp: z.number().finite().positive(),
-});
-
-function retrieveItemWithNamespace(
-  results: RetrieveMessagesResultsMergedBatched
-): Array<RetrieveMessageItemWithNamespace> {
-  return flatten(
-    compact(
-      results.map(result =>
-        result.messages.messages?.map(r => {
-          // throws if the result is not expected
-          const parsedItem = retrieveItemSchema.parse(r);
-          return {
-            ...omit(parsedItem, 'timestamp'),
-            namespace: result.namespace,
-            storedAt: parsedItem.timestamp,
-          };
-        })
-      )
-    )
-  );
 }
 
 function filterMessagesPerTypeOfConvo<T extends ConversationTypeEnum>(

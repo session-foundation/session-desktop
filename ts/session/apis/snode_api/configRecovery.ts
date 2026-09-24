@@ -28,7 +28,7 @@ import { ed25519Str, fromBase64ToArray } from '../../utils/String';
 import { PubKey } from '../../types';
 import { ConvoHub } from '../../conversations';
 import { SnodePool } from './snodePool';
-import { SnodeAPIRetrieve } from './retrieveRequest';
+import { retrieveItemWithNamespace, SnodeAPIRetrieve } from './retrieveRequest';
 import { SnodeNamespaces } from './namespaces';
 
 type SnodeSubRequestForRecovery = StoreUserConfigSubRequest | DeleteHashesFromUserNodeSubRequest;
@@ -1079,17 +1079,18 @@ async function backfillGroupKeys(groupPk: GroupPubkeyType): Promise<boolean> {
     true
   );
 
-  const keysMessages = (results ?? [])
-    .filter(r => r.namespace === SnodeNamespaces.ClosedGroupKeys)
-    .flatMap(r => r.messages?.messages ?? [])
-    .filter(m => !!m?.data && !!m?.hash && !!m?.storedAt)
-    .map(m => ({
-      data: fromBase64ToArray(m.data),
-      hash: m.hash,
-      // `storedAt` is when the snode stored it, which is what the merge wants — NOT the envelope
-      // timestamp. The normal poll path uses the same field for keys messages.
-      timestampMs: m.storedAt,
-    }));
+  // Parsed through `retrieveItemWithNamespace`, never read raw: the body is the snode's JSON,
+  // which carries `timestamp`, and `storedAt` exists only on what the parser returns. A malformed
+  // item throws, which the caller treats as no attempt rather than a failed one.
+  const keysMessages = retrieveItemWithNamespace(
+    (results ?? []).filter(r => r.namespace === SnodeNamespaces.ClosedGroupKeys)
+  ).map(m => ({
+    data: fromBase64ToArray(m.data),
+    hash: m.hash,
+    // when the snode stored it, which is what the merge wants, not the envelope timestamp; the
+    // poll path passes the same value for keys messages
+    timestampMs: m.storedAt,
+  }));
 
   if (isEmpty(keysMessages)) {
     return false;

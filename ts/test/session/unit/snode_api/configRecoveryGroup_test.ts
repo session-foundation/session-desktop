@@ -22,6 +22,7 @@ import { ConvoHub } from '../../../../session/conversations';
 import { SnodePool } from '../../../../session/apis/snode_api/snodePool';
 import { SnodeAPIRetrieve } from '../../../../session/apis/snode_api/retrieveRequest';
 import { SnodeNamespaces } from '../../../../session/apis/snode_api/namespaces';
+import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
 
 const { expect } = chai;
 
@@ -499,6 +500,15 @@ describe('ConfigRecovery (groups)', () => {
   });
 
   describe('keys backfill', () => {
+    /**
+     * One item of a retrieve response as the snode sends it: `timestamp`, not `storedAt`. The
+     * production poller parses every item it receives against a schema that requires exactly these
+     * fields and throws without them, so a poller that works on the network is the evidence for
+     * this shape. `storedAt` exists only on the parsed type; a fixture written to that type passes
+     * against code that reads the raw body and keeps nothing from a real snode.
+     */
+    type WireRetrieveItem = { hash: string; data: string; timestamp: number; expiration: number };
+
     // The backfill exists to capture BYTES for keys messages the swarm still holds, so that this
     // device can repair the group later. It runs proactively — by the time detection fires, the
     // message it would have fetched is gone.
@@ -507,7 +517,7 @@ describe('ConfigRecovery (groups)', () => {
       keysHashes = [KEYS_HASH],
       retained = {} as Record<string, Uint8Array>,
       retainedAfterMerge = null as Record<string, Uint8Array> | null,
-      fetched = [] as Array<{ hash: string; data: string; storedAt: number }>,
+      fetched = [] as Array<WireRetrieveItem>,
     } = {}) {
       Sinon.stub(SnodePool, 'getSwarmFor').resolves([
         { pubkey_ed25519: 'ed', ip: '1', port: 1 },
@@ -539,7 +549,7 @@ describe('ConfigRecovery (groups)', () => {
 
     it('fetches the keys namespace with NO last_hash and merges what comes back', async () => {
       const { retrieveStub, mergeStub } = stubBackfill({
-        fetched: [{ hash: KEYS_HASH, data: 'AQID', storedAt: 111 }],
+        fetched: [{ hash: KEYS_HASH, data: 'AQID', timestamp: 111, expiration: 222 }],
         retainedAfterMerge: { [KEYS_HASH]: new Uint8Array([1]) },
       });
 
@@ -557,6 +567,50 @@ describe('ConfigRecovery (groups)', () => {
       ).to.be.eq(1);
     });
 
+    it('captures bytes from a wire-shaped retrieve body, through the real retrieve', async () => {
+      // Only the network call is stubbed. The retrieve, the parse and the merge input are the
+      // production code, so the body below is what the backfill really reads.
+      Sinon.stub(SnodePool, 'getSwarmFor').resolves([
+        { pubkey_ed25519: 'ed', ip: '1', port: 1 },
+      ] as any);
+      Sinon.stub(UserGroupsWrapperActions, 'getGroup').resolves({
+        pubkeyHex: groupPk,
+        secretKey: new Uint8Array(64).fill(7),
+        authData: null,
+      } as any);
+      Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').resolves({
+        groupInfo: [],
+        groupMember: [],
+        groupKeys: [KEYS_HASH],
+      });
+      const keysStub = Sinon.stub(MetaGroupWrapperActions, 'activeKeyMessages');
+      keysStub.onFirstCall().resolves({});
+      keysStub.resolves({ [KEYS_HASH]: new Uint8Array([1, 2, 3]) });
+      const mergeStub = Sinon.stub(MetaGroupWrapperActions, 'metaMerge').resolves(1);
+      const wireItem: WireRetrieveItem = {
+        hash: KEYS_HASH,
+        data: 'AQID',
+        timestamp: 1_700_000_000_123,
+        expiration: 1_702_592_000_123,
+      };
+      const batchStub = Sinon.stub(BatchRequests, 'doUnsignedSnodeBatchRequestNoRetries').resolves([
+        { code: 200, body: { messages: [wireItem], more: false, t: 1_700_000_000_500 } },
+      ]);
+
+      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+
+      expect(batchStub.calledOnce, 'PREMISE: the real retrieve reached the network call').to.be
+        .true;
+      expect(mergeStub.calledOnce, 'the wire item survived the parse and was merged').to.be.true;
+      const merged = mergeStub.firstCall.args[1].groupKeys!;
+      expect(merged.map(m => ({ hash: m.hash, timestampMs: m.timestampMs }))).to.be.deep.eq([
+        { hash: KEYS_HASH, timestampMs: wireItem.timestamp },
+      ]);
+      expect([...merged[0].data], 'the bytes, decoded from base64').to.be.deep.eq([1, 2, 3]);
+      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk), 'and no failure is recorded').to.be
+        .false;
+    });
+
     it('PERSISTS the dump — a merge that only captures in memory dies with the process', async () => {
       // iOS hit this: retention lives in the config dump, so bytes captured by a merge that never
       // persists are gone on restart. It passes every in-process assertion either way.
@@ -566,7 +620,7 @@ describe('ConfigRecovery (groups)', () => {
       // Hence the PREMISE assertion first — without it "saveDumpsToDb was called" is also satisfied
       // by a path that exited before the merge.
       const { mergeStub } = stubBackfill({
-        fetched: [{ hash: KEYS_HASH, data: 'AQID', storedAt: 111 }],
+        fetched: [{ hash: KEYS_HASH, data: 'AQID', timestamp: 111, expiration: 222 }],
         retainedAfterMerge: { [KEYS_HASH]: new Uint8Array([1]) },
       });
       const saveStub = LibSessionUtil.saveDumpsToDb as unknown as Sinon.SinonStub;
@@ -591,7 +645,7 @@ describe('ConfigRecovery (groups)', () => {
       // first one anyone writes. An implementation that only records the empty case passes that one
       // and fails this, and without this test it would refetch the same useless messages forever.
       const { mergeStub } = stubBackfill({
-        fetched: [{ hash: 'someotherhash', data: 'AQID', storedAt: 111 }],
+        fetched: [{ hash: 'someotherhash', data: 'AQID', timestamp: 111, expiration: 222 }],
         retained: {},
         retainedAfterMerge: {}, // merged something, still hold no bytes for KEYS_HASH
       });

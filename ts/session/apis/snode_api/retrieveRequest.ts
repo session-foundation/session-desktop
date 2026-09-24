@@ -1,5 +1,6 @@
 import { GroupPubkeyType, PubkeyType } from 'libsession_util_nodejs';
-import { isArray } from 'lodash';
+import { compact, flatten, isArray, omit } from 'lodash';
+import { z } from '../../../util/zod';
 import { Snode } from '../../../data/types';
 import { SnodeNamespace, SnodeNamespaces, SnodeNamespacesGroup } from './namespaces';
 
@@ -16,8 +17,10 @@ import {
 import { BatchRequests } from './batchRequest';
 import {
   ExpireMessagesResultsContent,
+  RetrieveMessageItemWithNamespace,
   RetrieveMessagesResultsBatched,
   RetrieveMessagesResultsContent,
+  RetrieveMessagesResultsMergedBatched,
 } from './types';
 import { ed25519Str } from '../../utils/String';
 import { NetworkTime } from '../../../util/NetworkTime';
@@ -330,6 +333,42 @@ async function retrieveNextMessagesNoRetries(
       `_retrieveNextMessages - exception while parsing json of nextMessage ${targetNode.ip}:${targetNode.port}: ${e?.message}`
     );
   }
+}
+
+// zod schema for retrieve items as returned by the snodes
+const retrieveItemSchema = z.object({
+  hash: z.string(),
+  data: z.string(),
+  expiration: z.number().finite(),
+  timestamp: z.number().finite().positive(),
+});
+
+/**
+ * The only place a retrieved item becomes a `RetrieveMessageItem`.
+ *
+ * `retrieveNextMessagesNoRetries` hands back the snode's body unparsed, cast to a type that claims
+ * `storedAt`. The wire sends `timestamp`, and this is what renames it. Anything reading items out
+ * of a retrieve result has to come through here: a filter on `storedAt` over the raw body
+ * typechecks and matches nothing.
+ */
+export function retrieveItemWithNamespace(
+  results: RetrieveMessagesResultsMergedBatched
+): Array<RetrieveMessageItemWithNamespace> {
+  return flatten(
+    compact(
+      results.map(result =>
+        result.messages.messages?.map(r => {
+          // throws if the result is not expected
+          const parsedItem = retrieveItemSchema.parse(r);
+          return {
+            ...omit(parsedItem, 'timestamp'),
+            namespace: result.namespace,
+            storedAt: parsedItem.timestamp,
+          };
+        })
+      )
+    )
+  );
 }
 
 export const SnodeAPIRetrieve = { retrieveNextMessagesNoRetries, buildRetrieveRequest };
