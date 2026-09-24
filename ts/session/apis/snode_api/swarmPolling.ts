@@ -543,21 +543,10 @@ export class SwarmPolling {
         type,
       });
 
-      // A snode answered and had nothing for us, so there is no config on the swarm we have yet to
-      // merge — which is exactly what being level asks for. This is the path a device with expired
-      // configs takes on every poll, so returning without considering recovery here would make the
-      // whole feature a no-op for the devices it exists to repair.
-      if (atLeastOneSnodeAnswered) {
-        ConfigRecovery.markLocalStateLevelWithSwarm(pubkey);
-        // NOT awaited. A recovery round is up to 20 sub-requests per batch and possibly several
-        // batches, and this poll loop is shared by every other pubkey — holding it here delays their
-        // polls for a repair that is by design best-effort and can just as well finish after we
-        // return.
-        // The usual objection to `void` does not apply: recoverIfNeeded wraps its whole body in
-        // try/catch and logs, so it cannot produce an unhandled rejection. It also guards against
-        // overlapping rounds internally, which voiding it here is what makes necessary.
-        void ConfigRecovery.recoverIfNeeded(pubkey);
-      }
+      // Never level from here. A swarm with nothing for us still answers once per namespace, so it
+      // arrives below with empty message lists; an empty result set means every snode failed, or
+      // pollNodeForKey discarded what it fetched. Neither says the swarm holds nothing we have not
+      // merged.
       return;
     }
     const { confMessages, otherMessages, revokedMessages } = filterMessagesPerTypeOfConvo(
@@ -598,7 +587,13 @@ export class SwarmPolling {
 
     if (levelWithSwarmThisPoll) {
       ConfigRecovery.markLocalStateLevelWithSwarm(pubkey);
-      // not awaited — see the note on the other call site above
+      // NOT awaited. A recovery round is up to 20 sub-requests per batch and possibly several
+      // batches, and this poll loop is shared by every other pubkey — holding it here delays their
+      // polls for a repair that is by design best-effort and can just as well finish after we
+      // return.
+      // The usual objection to `void` does not apply: recoverIfNeeded wraps its whole body in
+      // try/catch and logs, so it cannot produce an unhandled rejection. It also guards against
+      // overlapping rounds internally, which voiding it here is what makes necessary.
       void ConfigRecovery.recoverIfNeeded(pubkey);
 
       // The keys backfill runs PROACTIVELY, beside recovery rather than inside it. Recovery acts on
