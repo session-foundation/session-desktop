@@ -31,8 +31,8 @@ import { ReduxOnionSelectors } from '../../../../state/selectors/onions';
 const { expect } = chai;
 
 /**
- * V22 — the vector that has to go through the POLLING PATH rather than through
- * ConfigRecovery directly.
+ * Recovery after an empty poll, which has to be tested through the POLLING PATH rather than
+ * through ConfigRecovery directly.
  *
  * A device whose config has expired gets nothing back when it polls, because there is nothing left
  * on the swarm to return. So the level-with-swarm rule must not demand a *merge*: read as "a
@@ -80,7 +80,7 @@ function swarmAnswering(
     });
 }
 
-describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
+describe('SwarmPolling: config recovery on an empty poll', () => {
   const ourPubkey = TestUtils.generateFakePubKey();
   const ourNumber = ourPubkey.key as PubkeyType;
   const missingHash = 'expiredhash1';
@@ -113,7 +113,7 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     stubData('getLastHashBySnode').resolves();
     // needed as soon as a poll actually returns a message: pollNodeForKey records its last hash,
     // and an unstubbed failure there makes pollNodeForKey return null — which would make the
-    // negative vectors below pass for entirely the wrong reason.
+    // negative tests below pass for entirely the wrong reason.
     stubData('updateLastHash').resolves();
     stubData('createOrUpdateItem').resolves();
     Sinon.stub(Convo, 'commitConversationAndRefreshWrapper').resolves();
@@ -165,7 +165,7 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     Sinon.restore();
   });
 
-  it('V22: re-stores after a successful poll that returned NO config messages', async () => {
+  it('re-stores after a successful poll that returned NO config messages', async () => {
     ConfigRecovery.recordDetection(ourNumber, {
       status: 'conclusive',
       missingHashes: [missingHash],
@@ -181,11 +181,11 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     ).to.be.true;
     expect(
       sendStub.called,
-      'recovery MUST run here; asserting it is skipped would encode the bug this vector exists for'
+      'recovery MUST run here; asserting it is skipped would encode the bug this test exists for'
     ).to.be.true;
   });
 
-  it('V22a: an all-snodes-failed poll does NOT satisfy the guard, despite looking identical', async () => {
+  it('an all-snodes-failed poll does NOT satisfy the guard, despite looking identical', async () => {
     // The trap: a failed poll and an empty swarm both arrive as an empty result set, so keying off
     // emptiness would treat "we couldn't reach anyone" as "there is nothing out there" and re-store
     // against a swarm we never actually read.
@@ -208,10 +208,10 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     expect(sendStub.called, 'a failed poll must not license a re-store').to.be.false;
   });
 
-  it('V22b: one config namespace failing does NOT satisfy the guard, even though others answered', async () => {
-    // A half-fix that checks "some namespace answered" passes V22 and V22a and fails only here.
-    // With one config namespace erroring we do not know the swarm state for the configs in it, so
-    // there is nothing level to act on.
+  it('one config namespace failing does NOT satisfy the guard, even though others answered', async () => {
+    // A half-fix that checks "some namespace answered" passes the empty-poll and all-snodes-failed
+    // tests and fails only here. With one config namespace erroring we do not know the swarm state
+    // for the configs in it, so there is nothing level to act on.
     retrieveStub.callsFake(swarmAnswering({ [SnodeNamespaces.UserContacts]: { code: 500 } }));
 
     ConfigRecovery.recordDetection(ourNumber, {
@@ -231,7 +231,7 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     expect(sendStub.called, 'must not re-store on incomplete knowledge of the swarm').to.be.false;
   });
 
-  it('V22c: a swallowed MERGE failure does NOT satisfy the guard, though the fetch succeeded', async () => {
+  it('a swallowed MERGE failure does NOT satisfy the guard, though the fetch succeeded', async () => {
     // The merge deliberately swallows and only logs, so its failure is neither a value nor an
     // exception. If the marker is reached anyway we assert "level with the swarm" over a config we
     // just failed to take in — and on Desktop that pairs with recovery to re-store stale state.
@@ -267,9 +267,9 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     expect(sendStub.called, 'must not re-store over a config we failed to merge').to.be.false;
   });
 
-  it('V22c positive counterpart: the same path DOES recover when the merge succeeds', async () => {
-    // Without this, V22c cannot tell "the guard worked" from "nothing ran" — a negative test
-    // cannot validate its own harness.
+  it('the same path DOES recover when the merge succeeds', async () => {
+    // Without this, the swallowed-merge test cannot tell "the guard worked" from "nothing ran" — a
+    // negative test cannot validate its own harness.
     retrieveStub.callsFake(
       swarmAnswering({
         [SnodeNamespaces.UserContacts]: {
@@ -289,10 +289,10 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
 
     expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber)).to.be.true;
-    expect(sendStub.called, 'proves the path in V22c actually runs').to.be.true;
+    expect(sendStub.called, 'proves the swallowed-merge path actually runs').to.be.true;
   });
 
-  it('V22c (lossy): a merge that took in 1 of 2 does NOT satisfy the guard, despite reporting success', async () => {
+  it('a merge that took in 1 of 2 does NOT satisfy the guard, despite reporting success', async () => {
     // libSession skips what it cannot merge and carries on — correct, and it means a partial merge
     // raises no error. The only way to see it is to compare what came back against what went in.
     const twoMessages = [
@@ -304,7 +304,7 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     );
 
     // exactly one of the two merges. Asserting "fewer than 2" would also pass if BOTH failed,
-    // which is a different case and not the one this vector is about.
+    // which is a different case and not the one this test is about.
     const mergeStub = Sinon.stub(ContactsWrapperActions, 'merge').resolves(['h1']);
 
     ConfigRecovery.recordDetection(ourNumber, {
@@ -328,7 +328,7 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     expect(sendStub.called, 'must not re-store having only partly caught up').to.be.false;
   });
 
-  it('V22c (lossy) positive counterpart: merging BOTH does satisfy the guard', async () => {
+  it('merging BOTH does satisfy the guard', async () => {
     const twoMessages = [
       { hash: 'h1', expiration: 1, data: 'a', timestamp: 1, storedAt: 1 },
       { hash: 'h2', expiration: 1, data: 'b', timestamp: 2, storedAt: 2 },
@@ -352,7 +352,7 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     expect(sendStub.called, 'proves the partial case above is a real distinction').to.be.true;
   });
 
-  it('V22d: a failed merge withdraws the swarm for the SESSION, not just for that poll', async () => {
+  it('a failed merge withdraws the swarm for the SESSION, not just for that poll', async () => {
     // The defeat this guards: lastHash advances when a message is FETCHED, before the merge is
     // attempted. So the message we failed to merge is never offered again, and poll N+1 comes back
     // empty — indistinguishable from a healthy empty swarm. Without a sticky verdict, the correct
@@ -378,7 +378,7 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     // the poller deliberately does not await recovery, so wait for the round it started
     await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
     // Every other assertion in this test is satisfied by "nothing happened", so without this the
-    // whole vector is a false green under any death that stops the poll early — found by reading
+    // whole test is a false green under any death that stops the poll early — found by reading
     // the SURVIVORS of a harness-death run rather than its failures.
     expect(mergeHandler.callCount, 'poll N must actually have reached the merge').to.be.eq(1);
     expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'poll N refuses').to.be.false;
@@ -399,11 +399,12 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     expect(sendStub.called, 'recovery stays withdrawn until the process restarts').to.be.false;
   });
 
-  it('V22e: a failed FETCH does NOT stick — a later clean poll restores level', async () => {
-    // Read as a pair with V22d, which pulls the opposite way. An incomplete MERGE is permanently
-    // disqualifying because the cursor moved past what we could not take in; a failed FETCH loses
-    // nothing, so withdrawing the swarm for the session over a network blip would be wrong.
-    // Without this vector, "simplifying" the narrow scoping into an unconditional sticky passes
+  it('a failed FETCH does NOT stick — a later clean poll restores level', async () => {
+    // Read as a pair with the failed-merge test, which pulls the opposite way. An incomplete MERGE
+    // is permanently disqualifying because the cursor moved past what we could not take in; a
+    // failed FETCH loses nothing, so withdrawing the swarm for the session over a network blip
+    // would be wrong.
+    // Without this test, "simplifying" the narrow scoping into an unconditional sticky passes
     // everything else in the suite.
     retrieveStub.rejects(new Error('every snode timed out'));
 
@@ -431,7 +432,7 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
     expect(sendStub.called, 'and recovery proceeds once we can see the swarm again').to.be.true;
   });
 
-  it('V13f: a THROWING inspection must not fail the poll it rides on', async () => {
+  it('a THROWING inspection must not fail the poll it rides on', async () => {
     // Recovery is a best-effort repair riding on the poll. If a throw escapes into pollOnceForKey it
     // fails the whole poll — no messages processed, no configs merged — and it recurs every poll,
     // because the condition that threw does not clear. That would make the repair destroy the

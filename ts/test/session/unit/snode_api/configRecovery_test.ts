@@ -21,16 +21,18 @@ import { TestUtils } from '../../../test-utils';
 const { expect } = chai;
 
 /**
- * The shared guard and action vectors — V10-V13, V17 and V18.
- * The response-shaped vectors live in configExpiryDetection_test.ts.
+ * The shared guard and action rules for recovering our own configs.
+ * The rules for reading the expire response live in configExpiryDetection_test.ts.
  *
- * V22 is deliberately NOT here. It is about the polling path reaching this module at all, and
+ * Recovery after an empty poll is deliberately NOT here. It is about the polling path reaching
+ * this module at all, and
  * supplying that precondition in setup — as every test below does — is exactly what hides the bug
  * it guards against. It lives in SwarmPolling_configRecovery_test.ts.
  *
  * ON "ASSERTS THAT X DOES NOT HAPPEN" TESTS. Every such assertion here is also satisfied by the path
  * dying early, so each needs something proving it got as far as the decision. Most do. Three cannot,
- * and it is deliberate rather than an omission — V10, "nothing missing" and V12/V16 all have a
+ * and it is deliberate rather than an omission — no successful poll, nothing missing, and a
+ * kicked or destroyed group all have a
  * premise that IS "recoverIfNeeded returns at its first guard", so there is no later stage to
  * witness. Don't add a reachability assertion to those; there is nothing to assert. Their
  * protection is that a harness death would break the tests around them that DO have one.
@@ -104,12 +106,13 @@ describe('ConfigRecovery', () => {
     ConfigRecovery.recordDetection(us, { status: 'conclusive', missingHashes: hashes });
   }
 
-  it('V10: no successful poll AT ALL this session -> recovery MUST NOT run', async () => {
+  it('no successful poll AT ALL this session -> recovery MUST NOT run', async () => {
     stubWrappers();
     detectMissing([H2]);
 
     // deliberately not marking the swarm level. Note this is "no poll succeeded", NOT "no merge
-    // happened" — a successful poll that returned nothing also makes us level, and V22 covers it.
+    // happened" — a successful poll that returned nothing also makes us level, and the poller
+    // tests cover it.
     const ran = await ConfigRecovery.recoverIfNeeded(us);
 
     expect(ran, 'recovery must not run before any successful poll').to.be.false;
@@ -127,8 +130,8 @@ describe('ConfigRecovery', () => {
     expect(storeRequestsSent().length).to.be.eq(1);
   });
 
-  it('V10b: another swarm being level does NOT satisfy THIS swarm', async () => {
-    // Per-swarm keying. A flat or global "we polled successfully" flag passes every other vector
+  it('another swarm being level does NOT satisfy THIS swarm', async () => {
+    // Per-swarm keying. A flat or global "we polled successfully" flag passes every other test
     // in the table and fails only here.
     const otherSwarm = TestUtils.generateFakePubKeyStr();
     stubWrappers();
@@ -187,7 +190,7 @@ describe('ConfigRecovery', () => {
     ).to.be.eq(3);
   });
 
-  it('V11: a hash no longer in the active set MUST NOT be re-stored', async () => {
+  it('a hash no longer in the active set MUST NOT be re-stored', async () => {
     // H2 was reported missing, but this config has since moved on and no longer claims it
     const { activeHashesStub } = stubWrappers({ activeHashes: [H1] });
     detectMissing([H2]);
@@ -200,7 +203,7 @@ describe('ConfigRecovery', () => {
     expect(sendStub.called).to.be.false;
   });
 
-  it('guard 4.2: a dirty config MUST NOT be re-stored', async () => {
+  it('a dirty config MUST NOT be re-stored', async () => {
     const { needsPushStub } = stubWrappers({ needsPush: true });
     detectMissing([H2]);
     ConfigRecovery.markLocalStateLevelWithSwarm(us);
@@ -212,7 +215,7 @@ describe('ConfigRecovery', () => {
     expect(sendStub.called).to.be.false;
   });
 
-  it('V13: a hash is re-stored ONCE however many polls report it, within the bar interval', async () => {
+  it('a hash is re-stored ONCE however many polls report it, within the bar interval', async () => {
     stubWrappers();
     detectMissing([H2]);
     ConfigRecovery.markLocalStateLevelWithSwarm(us);
@@ -224,14 +227,14 @@ describe('ConfigRecovery', () => {
 
     expect(await ConfigRecovery.recoverIfNeeded(us), 'second poll must not re-store').to.be.false;
     // "one send" holds for the BAR INTERVAL, not the session — the clock does not move in this
-    // test, so the two are indistinguishable here and only V13g can tell them apart.
+    // test, so the two are indistinguishable here and only the bar-expiry test can tell them apart.
     expect(sendStub.callCount, 'exactly one send while the bar holds').to.be.eq(1);
   });
 
-  it('V13g: the bar EXPIRES — a barred hash is re-stored after the interval, same session', async () => {
+  it('the bar EXPIRES — a barred hash is re-stored after the interval, same session', async () => {
     // Driven by advancing the clock, NOT by restarting: a restart clears in-memory state and would
-    // pass on the session-scoped version too. That is the trap this vector exists for — a
-    // session-scoped bar passes V13, V13a and V13b and fails only here.
+    // pass on the session-scoped version too. That is the trap this test exists for — a
+    // session-scoped bar passes the once-per-bar and retry tests and fails only here.
     //
     // Why it matters on Desktop specifically: there is no foreground gate, so a session
     // runs for weeks. "Never again this session" can outlive the 30-day TTL, and the hash the bar
@@ -258,7 +261,7 @@ describe('ConfigRecovery', () => {
     expect(sendStub.callCount, 'two re-stores, an interval apart').to.be.eq(2);
   });
 
-  it('V13h: a config too big for one batch is SPLIT across batches, not skipped', async () => {
+  it('a config too big for one batch is SPLIT across batches, not skipped', async () => {
     // 25 parts against a limit of 20. Skipping would make a config over ~1.5MB permanently
     // unrecoverable — the largest accounts, excluded by the fix written for them. The all-parts rule governs
     // when it counts as stored, not which transport the parts travel in.
@@ -279,7 +282,7 @@ describe('ConfigRecovery', () => {
     expect(deleteRequestSent(), 'the delete still goes out').to.not.be.undefined;
   });
 
-  it('V13h (failure half): a batch failing part-way does NOT send the delete for the rest', async () => {
+  it('a batch failing part-way does NOT send the delete for the rest', async () => {
     const many = Array.from({ length: 25 }, (_, i) => new Uint8Array([i]));
     stubWrappers({ activeHashes: ['P1'], parts: many, obsoleteHashes: ['old1'] });
     detectMissing(['P1']);
@@ -294,12 +297,12 @@ describe('ConfigRecovery', () => {
     expect(sendStub.callCount, 'it stops at the first failing batch').to.be.eq(1);
   });
 
-  it('V17: the obsolete hashes push() returns are deleted, not dropped', async () => {
+  it('the obsolete hashes push() returns are deleted, not dropped', async () => {
     // push() drains _old_hashes unconditionally, even for a clean config. If we discard them here
     // nothing ever reports them again and those messages leak on the swarm permanently.
-    // Note: V17 is the user/admin path specifically. A read-only group member is never handed the
+    // Note: this is the user/admin path specifically. A read-only group member is never handed the
     // hashes at all (the hand-back is gated on !is_readonly(), the clear is not), so an empty list
-    // there is correct rather than a failure — that's V21, and it needs group recovery first.
+    // there is correct rather than a failure, and the group tests cover it.
     stubWrappers({ obsoleteHashes: ['oldhash1', 'oldhash2'] });
     detectMissing([H2]);
     ConfigRecovery.markLocalStateLevelWithSwarm(us);
@@ -344,7 +347,7 @@ describe('ConfigRecovery', () => {
     ).to.have.members(['oldhash1']);
   });
 
-  it('V17b: no delete request when push() returns no obsolete hashes', async () => {
+  it('no delete request when push() returns no obsolete hashes', async () => {
     stubWrappers({ obsoleteHashes: [] });
     detectMissing([H2]);
     ConfigRecovery.markLocalStateLevelWithSwarm(us);
@@ -357,7 +360,7 @@ describe('ConfigRecovery', () => {
     expect(deleteRequestSent()).to.be.undefined;
   });
 
-  it('V18: every part of a multipart config is re-stored, not just the missing one', async () => {
+  it('every part of a multipart config is re-stored, not just the missing one', async () => {
     const parts = [new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3])];
     stubWrappers({ activeHashes: ['P1', 'P2', 'P3'], parts });
     detectMissing(['P2']);
@@ -482,7 +485,7 @@ describe('ConfigRecovery', () => {
     ).to.be.eq(1);
   });
 
-  it('V13e: a hash ruled out by a GUARD is settled, not re-examined every poll', async () => {
+  it('a hash ruled out by a GUARD is settled, not re-examined every poll', async () => {
     // "not stored" is three outcomes, not two. Stored -> barred; store FAILED ->
     // retryable; ruled out by a guard -> barred, because no guard's verdict changes within a
     // session. Folding guard-rejections into "failure" costs no requests — the rejection happens
@@ -506,14 +509,14 @@ describe('ConfigRecovery', () => {
     ).to.be.eq(inspectionsAfterFirstPoll);
   });
 
-  it('V13a + V13b: a store whose SUB-RESPONSE failed is retried, though the batch returned 200', async () => {
-    // Two vectors, one fixture, because they are two claims about the same situation:
-    //   V13a — the bar keys on SUCCESS, not on attempt. Read as a pair with V13, which alone
-    //          passes on a bars-on-attempt implementation — which is why that reading went
-    //          unnoticed for a long time. V13 cannot catch it; only this pairing can.
-    //   V13b — "success" means every SUB-RESPONSE's own code, not that the outer batch returned.
-    //          A sequence returns 200 while its sub-requests carry their own codes, so barring on
-    //          "did not throw" would settle a hash having written nothing.
+  it('a store whose SUB-RESPONSE failed is retried, though the batch returned 200', async () => {
+    // Two rules, one fixture, because they are two claims about the same situation:
+    //   - the bar keys on SUCCESS, not on attempt. Read as a pair with the once-per-bar test, which
+    //     alone passes on a bars-on-attempt implementation — which is why that reading went
+    //     unnoticed for a long time. That test cannot catch it; only this pairing can.
+    //   - "success" means every SUB-RESPONSE's own code, not that the outer batch returned. A
+    //     sequence returns 200 while its sub-requests carry their own codes, so barring on "did
+    //     not throw" would settle a hash having written nothing.
     // Either misreading excludes, for the whole session, exactly the device this feature is for.
     let fakeNow = 1_700_000_000_000;
     ConfigRecovery.setNowForTesting(() => fakeNow);
@@ -545,7 +548,7 @@ describe('ConfigRecovery', () => {
     ).to.be.true;
   });
 
-  it('V13c + V13d: a failing store is rate-limited, but NEVER permanently excluded', async () => {
+  it('a failing store is rate-limited, but NEVER permanently excluded', async () => {
     // Release-without-bound is the re-push storm; a hard cap re-creates the exclusion the rule was
     // corrected to remove (three transient failures would write the device off for a session that
     // can last days). So: rate-limited, never excluded. Asserts BOTH halves with exact counts.
@@ -573,7 +576,7 @@ describe('ConfigRecovery', () => {
     await ConfigRecovery.recoverIfNeeded(us);
     expect(sendStub.callCount, 'and it tries again once the backoff elapses').to.be.eq(2);
 
-    // V13c: the SECOND wait DOUBLES. A flat-rate implementation passes everything above and fails
+    // The SECOND wait DOUBLES. A flat-rate implementation passes everything above and fails
     // only here, which is why it needs its own assertion rather than a longer tick.
     fakeNow += 61 * 1000;
     detectMissing([H2]);
@@ -585,7 +588,7 @@ describe('ConfigRecovery', () => {
     await ConfigRecovery.recoverIfNeeded(us);
     expect(sendStub.callCount, 'but 120s is').to.be.eq(3);
 
-    // V13d: the retry never stops. A ceiling on the INTERVAL, never on the entitlement — walk a
+    // The retry never stops. A ceiling on the INTERVAL, never on the entitlement — walk a
     // long failing session and confirm it is still trying at the end of it.
     let expected = 3;
     for (let hour = 0; hour < 24; hour++) {
@@ -624,7 +627,7 @@ describe('ConfigRecovery', () => {
       // This replaces a test asserting "group swarms are not re-stored on Desktop", which stopped
       // being true when group recovery landed. It had kept passing — but only because this file
       // never stubbed the group wrappers, so the lookup threw and the early return did the work.
-      // The stub below makes the throw deliberate instead of incidental; the real group vectors
+      // The stub below makes the throw deliberate instead of incidental; the real group tests
       // live in configRecoveryGroup_test.ts.
       Sinon.stub(UserGroupsWrapperActions, 'getGroup').rejects(new Error('no such group'));
       const groupPk = TestUtils.generateFakeClosedGroupV2PkStr();

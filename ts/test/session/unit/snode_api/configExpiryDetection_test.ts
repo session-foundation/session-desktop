@@ -7,10 +7,10 @@ import { ExpireMessagesResultsContent } from '../../../../session/apis/snode_api
 const { expect } = chai;
 
 /**
- * The shared detection vectors, one test each. iOS and Android implement the same rule separately,
- * and these vectors are the only thing keeping the three in agreement.
+ * The shared detection rules, one test each. iOS and Android implement the same rule separately,
+ * and these tests are the only thing keeping the three in agreement.
  *
- * So a vector failing here is a disagreement between clients, not a test that needs adjusting. If
+ * So a test failing here is a disagreement between clients, not a test that needs adjusting. If
  * one of these looks wrong, the other two implementations are the thing to check first — relaxing
  * it to make this client pass removes the only evidence that they have diverged.
  */
@@ -37,25 +37,25 @@ function detect(
 }
 
 describe('configExpiryDetection', () => {
-  it('V1: everything updated -> nothing missing', () => {
+  it('everything updated -> nothing missing', () => {
     const result = detect(swarmOf({ updated: [H1, H2], unchanged: {} }));
 
     expect(result).to.be.deep.eq({ status: 'conclusive', missingHashes: [] });
   });
 
-  it('V2: unchanged counts as present', () => {
+  it('unchanged counts as present', () => {
     const result = detect(swarmOf({ updated: [H1], unchanged: { [H2]: 12345 } }));
 
     expect(result).to.be.deep.eq({ status: 'conclusive', missingHashes: [] });
   });
 
-  it('V3: absent from both arrays -> missing', () => {
+  it('absent from both arrays -> missing', () => {
     const result = detect(swarmOf({ updated: [H1], unchanged: {} }));
 
     expect(result).to.be.deep.eq({ status: 'conclusive', missingHashes: [H2] });
   });
 
-  it('V4: one eligible snode reporting absence is sufficient', () => {
+  it('one eligible snode reporting absence is sufficient', () => {
     const result = detect(
       swarmOf({ updated: [H1], unchanged: {} }, { updated: [H1, H2], unchanged: {} })
     );
@@ -73,7 +73,7 @@ describe('configExpiryDetection', () => {
   // failed but still reports arrays is exactly the input the term exists for: read as usable, its
   // empty arrays become authority and EVERY requested hash is reported missing — a false positive
   // that re-stores configs the swarm still holds, on the word of a node that told us it failed.
-  it('V5: a failed sub-response is excluded, not read as absence', () => {
+  it('a failed sub-response is excluded, not read as absence', () => {
     const result = detect(
       swarmOf({ updated: [H1, H2], unchanged: {} }, {
         updated: [],
@@ -86,7 +86,7 @@ describe('configExpiryDetection', () => {
     expect(result).to.be.deep.eq({ status: 'conclusive', missingHashes: [] });
   });
 
-  it('V6: every sub-response failed -> inconclusive, no recovery', () => {
+  it('every sub-response failed -> inconclusive, no recovery', () => {
     const result = detect(
       swarmOf(
         { updated: [], unchanged: {}, failed: true } as any,
@@ -97,19 +97,19 @@ describe('configExpiryDetection', () => {
     expect(result).to.be.deep.eq({ status: 'inconclusive' });
   });
 
-  it('V7: snode holds nothing -> both hashes missing', () => {
+  it('snode holds nothing -> both hashes missing', () => {
     const result = detect(swarmOf({ updated: [], unchanged: {} }));
 
     expect(result).to.be.deep.eq({ status: 'conclusive', missingHashes: [H1, H2] });
   });
 
-  it('V8: request did not set extend -> detection unavailable', () => {
+  it('request did not set extend -> detection unavailable', () => {
     const result = detect(swarmOf({ updated: [H1] }), { requestSetExtend: false });
 
     expect(result).to.be.deep.eq({ status: 'unavailable' });
   });
 
-  it('V9: multipart config parts are evaluated independently', () => {
+  it('multipart config parts are evaluated independently', () => {
     const [P1, P2, P3] = ['part1', 'part2', 'part3'];
 
     const result = detect(swarmOf({ updated: [P1, P3], unchanged: {} }), {
@@ -121,20 +121,19 @@ describe('configExpiryDetection', () => {
   });
 
   /**
-   * V10-V13 are guard and action rules rather than properties of the response, so they are
-   * covered where those live: V10 (poll+merge this session), V11 (obsolete hash set), V12
-   * (kicked/destroyed group) and V13 (re-store once per session) are in
-   * configRecovery_test.ts. Detection itself still reports MISSING in all four cases, which is
-   * what these assert.
+   * Whether a poll succeeded this session, whether the hash is still active, whether the group was
+   * kicked or destroyed, and re-storing once per bar are guard and action rules rather than
+   * properties of the response, so they are tested in configRecovery_test.ts. Detection itself
+   * still reports MISSING in all of those cases, which is what this asserts.
    */
-  it('V10-V13: detection still reports missing; acting on it is guarded elsewhere', () => {
+  it('detection still reports missing; acting on it is guarded elsewhere', () => {
     const result = detect(swarmOf({ updated: [H1], unchanged: {} }));
 
     expect(result).to.be.deep.eq({ status: 'conclusive', missingHashes: [H2] });
   });
 
-  it('V15: an EMPTY unchanged is a valid answer; an ABSENT one is not — same fixture, opposite verdicts', () => {
-    // Split out of V7/V8b at planning's request, because the vector is about the DISTINCTION rather
+  it('an EMPTY unchanged is a valid answer; an ABSENT one is not — same fixture, opposite verdicts', () => {
+    // One test for both, because the rule is about the DISTINCTION rather
     // than either endpoint. Conflating the two would silently disable recovery in the total-loss
     // case — the one case the feature exists for — so it is worth pinning as one assertion.
     const empty = detect(swarmOf({ updated: [], unchanged: {} }));
@@ -157,16 +156,16 @@ describe('configExpiryDetection', () => {
       expect(detect(null)).to.be.deep.eq({ status: 'inconclusive' });
     });
 
-    it('V8b: an ABSENT unchanged KEY excludes that sub-response — distinct from V8s flag', () => {
+    it('an ABSENT unchanged KEY excludes that sub-response', () => {
       // if this were read as "nothing was unchanged", H2 would look missing
       const result = detect(swarmOf({ updated: [H1] }));
 
       expect(result).to.be.deep.eq({ status: 'inconclusive' });
     });
 
-    it('V8c: one unreadable sub-response alongside a readable one — the readable one is honoured', () => {
+    it('one unreadable sub-response alongside a readable one — the readable one is honoured', () => {
       // The two unreadable nodes are unreadable for DIFFERENT reasons, and each is excludable only
-      // by its own guard — otherwise this vector says "unreadable" while testing one route twice.
+      // by its own guard — otherwise this test says "unreadable" while testing one route twice.
       // The failed node therefore carries full arrays (only `failed` can exclude it) and the other
       // omits `unchanged` (only the readability check can).
       const result = detect(
@@ -180,7 +179,7 @@ describe('configExpiryDetection', () => {
       expect(result).to.be.deep.eq({ status: 'conclusive', missingHashes: [] });
     });
 
-    it('V14: asking about no hashes is INCONCLUSIVE, not "nothing missing"', () => {
+    it('asking about no hashes is INCONCLUSIVE, not "nothing missing"', () => {
       // 'conclusive' is the natural short-circuit here, and it is wrong: a conclusive result
       // outranks the empty-fetch check, so reporting one for a swarm detection never asked about
       // would make detection the authority for it, and the check that should decide the no-hashes
@@ -190,7 +189,7 @@ describe('configExpiryDetection', () => {
       expect(result).to.be.deep.eq({ status: 'inconclusive' });
     });
 
-    it('V14: an empty ask is inconclusive even when the request did set extend', () => {
+    it('an empty ask is inconclusive even when the request did set extend', () => {
       const result = detect(swarmOf({ updated: [], unchanged: {} }), {
         requestedHashes: [],
         requestSetExtend: true,

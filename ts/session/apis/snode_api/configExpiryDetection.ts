@@ -7,7 +7,7 @@ import { ExpireMessageResultItem, ExpireMessagesResultsContent } from './types';
  *
  * This is a normative rule shared with iOS and Android. The three clients each implement it
  * separately, so if you change the behaviour here it has to change there too. Every rule below has
- * a test vector.
+ * a test.
  */
 
 export type ConfigExpiryDetection =
@@ -87,7 +87,7 @@ export function detectMissingConfigHashes({
     return { status: 'inconclusive' };
   }
 
-  // One eligible snode reporting a hash absent is enough (D1). Presence elsewhere does not
+  // One eligible snode reporting a hash absent is enough. Presence elsewhere does not
   // override it: re-storing is idempotent, so a false positive costs one redundant request,
   // whereas waiting for a consensus leans on the swarm replication that is itself the unreliable
   // part here.

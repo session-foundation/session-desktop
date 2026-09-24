@@ -30,16 +30,15 @@ import { GroupSync } from '../../../../session/utils/job_runners/jobs/GroupSyncJ
 const { expect } = chai;
 
 /**
- * Group recovery — the vectors that were blocked on the wrapper until v0.6.20 exposed
- * `pushForRecovery()` and `activeHashesByConfig()`: V16, V16a, V16b, V19, V20, V21.
+ * Group recovery: which sub-configs go back, from what, and who may send them.
  *
- * The user-path vectors are in configRecovery_test.ts and are NOT repeated here. What is specific
+ * The user-path rules are in configRecovery_test.ts and are NOT repeated here. What is specific
  * to groups is: which sub-config a hash belongs to (GroupKeys goes back only from retained bytes,
  * verbatim), and whether we are an admin or a member (a member cannot delete).
  *
  * ON "ASSERTS THAT X DOES NOT HAPPEN" TESTS — same rule as the user file. Every absence assertion
  * below is also satisfied by the path dying early, so each carries something proving it reached the
- * decision. Where a vector's own premise is "it stops at a guard", the reachability anchor is the
+ * decision. Where a test's own premise is "it stops at a guard", the reachability anchor is the
  * paired positive test using the SAME fixture, named in the test.
  */
 
@@ -140,8 +139,8 @@ describe('ConfigRecovery (groups)', () => {
     ConfigRecovery.recordDetection(groupPk, { status: 'conclusive', missingHashes: hashes });
   }
 
-  it('V19: a missing GroupInfo hash is re-stored, and GroupKeys is not flagged expired', async () => {
-    // The vector's point is that a missing groupInfo hash says nothing about the keys. An
+  it('a missing GroupInfo hash is re-stored, and GroupKeys is not flagged expired', async () => {
+    // The point is that a missing groupInfo hash says nothing about the keys. An
     // implementation that treats "any group hash missing" as "the group is gone" passes nothing
     // else in this file and fails here.
     stubGroup();
@@ -158,10 +157,11 @@ describe('ConfigRecovery (groups)', () => {
     ).to.be.eq(0);
   });
 
-  it('V16a: one GroupKeys hash missing while another is PRESENT — no re-store, group not expired', async () => {
+  it('one GroupKeys hash missing while another is PRESENT — no re-store, group not expired', async () => {
     // The reason is "we retain no bytes for it", NOT "a keys message can never be put back" —
-    // this fixture holds none. A device that DOES hold them re-stores instead, which is V23. Kept
-    // as the no-bytes case because groups predating retention are real.
+    // this fixture holds none. A device that DOES hold them re-stores instead, which the
+    // bytes-held test covers. Kept as the no-bytes case because groups predating retention are
+    // real.
     stubGroup({ keysHashes: [KEYS_HASH, 'keyshash2'] });
     detectMissing([KEYS_HASH]);
     ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
@@ -173,7 +173,7 @@ describe('ConfigRecovery (groups)', () => {
       .false;
   });
 
-  it('V16/V23a: EVERY GroupKeys hash missing and NO retained bytes — no re-store attempted', async () => {
+  it('EVERY GroupKeys hash missing and NO retained bytes — no re-store attempted', async () => {
     // The group predates keys retention, so there is nothing to push back. Unchanged behaviour, but
     // note the reason: not "impossible to recover" — "not recoverable BY THIS DEVICE". A peer that
     // holds the bytes can still repair it.
@@ -187,9 +187,9 @@ describe('ConfigRecovery (groups)', () => {
     expect(sendStub.called, 'nothing held, so nothing to send').to.be.false;
   });
 
-  it('V23: every GroupKeys hash missing but the bytes ARE held — re-store them', async () => {
-    // The vector pins BYTES-HELD as the term, not the missing-ness: V23a has the identical missing
-    // set and does nothing. The only difference between them is the retained map.
+  it('every GroupKeys hash missing but the bytes ARE held — re-store them', async () => {
+    // This pins BYTES-HELD as the term, not the missing-ness: the no-bytes test above has the
+    // identical missing set and does nothing. The only difference between them is the retained map.
     stubGroup({ retainedKeyMessages: { [KEYS_HASH]: new Uint8Array([9, 9]) } });
     detectMissing([KEYS_HASH]);
     ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
@@ -204,7 +204,7 @@ describe('ConfigRecovery (groups)', () => {
     ).to.deep.eq(new Uint8Array([9, 9]));
   });
 
-  it('V23 (member): a non-admin with retained bytes repairs the keys', async () => {
+  it('a non-admin with retained bytes repairs the keys', async () => {
     // The point of the whole change. A member cannot sign a keys message, so this only works
     // because the bytes are pushed back unchanged.
     stubGroup({
@@ -221,7 +221,7 @@ describe('ConfigRecovery (groups)', () => {
       .undefined;
   });
 
-  it('V23b: a supplemental is retained and re-stored too, not dropped', async () => {
+  it('a supplemental is retained and re-stored too, not dropped', async () => {
     // Storage is hash-keyed, not generation-keyed, and a generation is the full rekey PLUS every
     // supplemental issued against it — a member receiving only one of them does not get the key.
     // We cannot group by generation (the accessor carries none), so EVERY retained message goes
@@ -244,7 +244,7 @@ describe('ConfigRecovery (groups)', () => {
     ).to.be.eq(2);
   });
 
-  it('V23c: a FAILED keys re-store is not banked as success', async () => {
+  it('a FAILED keys re-store is not banked as success', async () => {
     stubGroup({ retainedKeyMessages: { [KEYS_HASH]: new Uint8Array([9]) } });
     detectMissing([KEYS_HASH]);
     ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
@@ -260,10 +260,10 @@ describe('ConfigRecovery (groups)', () => {
     );
   });
 
-  it('V16b: the device holds NO GroupKeys hashes at all, so no keys question was asked', async () => {
-    // Distinct from V16: there, the keys hashes exist and are gone. Here we never had any, so a
-    // missing groupInfo hash must still be recovered normally rather than the absence of keys
-    // hashes being read as "the keys are missing".
+  it('the device holds NO GroupKeys hashes at all, so no keys question was asked', async () => {
+    // Distinct from every keys hash going missing: there, the keys hashes exist and are gone.
+    // Here we never had any, so a missing groupInfo hash must still be recovered normally rather
+    // than the absence of keys hashes being read as "the keys are missing".
     stubGroup({ keysHashes: [] });
     detectMissing([INFO_HASH]);
     ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
@@ -274,8 +274,8 @@ describe('ConfigRecovery (groups)', () => {
     expect(infoStoresSent().length).to.be.eq(1);
   });
 
-  it('V20: a non-admin MEMBER re-stores a clean GroupInfo whose hash is missing', async () => {
-    // The trap this vector exists for is asserting the store is skipped for a member. It is not:
+  it('a non-admin MEMBER re-stores a clean GroupInfo whose hash is missing', async () => {
+    // The trap this test exists for is asserting the store is skipped for a member. It is not:
     // a member's subaccount token carries Read+Write, and this is the whole point of member-driven
     // recovery. Assert it SUCCEEDS.
     stubGroup({ secretKey: null, authData: new Uint8Array(100).fill(3) });
@@ -288,8 +288,8 @@ describe('ConfigRecovery (groups)', () => {
     expect(infoStoresSent().length, 'the store went out').to.be.eq(1);
   });
 
-  it('V21: a member with an EMPTY obsolete-hash list still succeeds, and issues no delete', async () => {
-    // Two traps in one vector. push() hands the superseded hashes back only if !is_readonly(), so
+  it('a member with an EMPTY obsolete-hash list still succeeds, and issues no delete', async () => {
+    // Two traps in one test. push() hands the superseded hashes back only if !is_readonly(), so
     // an empty list is EXPECTED for a member — asserting a non-empty one would be asserting a bug.
     // And a member could not delete anyway: its token has no Delete permission.
     stubGroup({ secretKey: null, authData: new Uint8Array(100).fill(3), infoObsolete: [] });
@@ -306,7 +306,7 @@ describe('ConfigRecovery (groups)', () => {
     expect(deleteRequestSent(), 'and no delete is attempted').to.be.undefined;
   });
 
-  it('V21 (the gate itself): a MEMBER never deletes, even given a non-empty obsolete list', async () => {
+  it('a MEMBER never deletes, even given a non-empty obsolete list', async () => {
     // The test above cannot see this rule. Its fixture has an EMPTY obsolete list, so "no delete"
     // is true there whether the admin check exists or not — found by mutation: removing the check
     // left that test green. push() should never hand a member a non-empty list, so this state is
@@ -332,7 +332,7 @@ describe('ConfigRecovery (groups)', () => {
       .be.undefined;
   });
 
-  it('V21 counterpart: an ADMIN with a non-empty obsolete list DOES delete', async () => {
+  it('an ADMIN with a non-empty obsolete list DOES delete', async () => {
     // The reachability control for the assertion above: without this, "no delete" would also pass
     // against a group delete path that was never wired at all.
     stubGroup({ infoObsolete: ['oldinfo1'] });
@@ -347,7 +347,7 @@ describe('ConfigRecovery (groups)', () => {
     ).to.have.members(['oldinfo1']);
   });
 
-  it('V23d: a successful keys re-store CLEARS an existing expired flag, eagerly', async () => {
+  it('a successful keys re-store CLEARS an existing expired flag, eagerly', async () => {
     // Not left to the poller's reactive clear. That fires when config messages are RECEIVED — but
     // we just re-stored messages we already hold, so we may never receive or re-handle them, and
     // the flag would sit set forever over keys that are back on the swarm.
@@ -368,7 +368,7 @@ describe('ConfigRecovery (groups)', () => {
     expect(commit.called, 'and persisted').to.be.true;
   });
 
-  it('V23d counterpart: a FAILED keys re-store leaves the expired flag alone', async () => {
+  it('a FAILED keys re-store leaves the expired flag alone', async () => {
     // The reachability control for the assertion above: without it, "cleared" would also pass
     // against an implementation that cleared the flag unconditionally on every attempt.
     const setExpired = Sinon.stub();
@@ -405,7 +405,7 @@ describe('ConfigRecovery (groups)', () => {
     expect(await ConfigRecovery.canRepairGroupKeys(groupPk)).to.be.false;
   });
 
-  it('Q4/V16: all keys hashes gone and NO retained bytes -> the group is flagged EXPIRED', async () => {
+  it('all keys hashes gone and NO retained bytes -> the group is flagged EXPIRED', async () => {
     // Detection is the only thing that can raise the flag for this case. The poller's empty-fetch
     // branch cannot reach it by construction: that branch requires holding NO config hashes, and a
     // device in this state holds plenty — the hashes are exactly what told us they were missing.
@@ -427,8 +427,8 @@ describe('ConfigRecovery (groups)', () => {
     expect(setExpired.calledOnceWith(true), 'the banner is raised').to.be.true;
   });
 
-  it('Q4/V16a: only SOME keys hashes gone -> NOT expired, even with no bytes', async () => {
-    // The reachability control for the assertion above, and the vector's own point: one surviving
+  it('only SOME keys hashes gone -> NOT expired, even with no bytes', async () => {
+    // The reachability control for the assertion above, and the point of the rule: one surviving
     // keys hash still lets a new device in, so a partial miss is not an expired group.
     const setExpired = Sinon.stub();
     Sinon.stub(ConvoHub, 'use').returns({
@@ -448,7 +448,7 @@ describe('ConfigRecovery (groups)', () => {
     expect(setExpired.called, 'one surviving keys hash is not an expired group').to.be.false;
   });
 
-  it('Q4/V23c: bytes held but the keys re-store FAILS -> expired after all', async () => {
+  it('bytes held but the keys re-store FAILS -> expired after all', async () => {
     // The banner is deferred while we hold a repair in hand. Once that repair fails the keys are
     // still gone and still not back, so the user needs to know.
     const setExpired = Sinon.stub();
@@ -598,7 +598,7 @@ describe('ConfigRecovery (groups)', () => {
     expect(setExpired.callCount, 'and the banner is not raised again').to.be.eq(1);
   });
 
-  it('Q10: a dirty groupInfo does NOT block KEYS recovery', async () => {
+  it('a dirty groupInfo does NOT block KEYS recovery', async () => {
     // The clean-only gate exists so local state cannot overwrite newer remote state.
     // Keys recovery replays the exact bytes the swarm already had, so it cannot overwrite anything,
     // and a pending rekey produces a NEW message at a NEW generation — which says nothing about
@@ -614,7 +614,7 @@ describe('ConfigRecovery (groups)', () => {
     expect(keysStoresSent().length).to.be.eq(1);
   });
 
-  it('Q10 counterpart: a dirty group still blocks groupInfo/groupMember', async () => {
+  it('a dirty group still blocks groupInfo/groupMember', async () => {
     // The exemption is keys-only. Info and members are re-serialised from local state, so the gate
     // is doing real work for them — without this, "dirty blocks nothing" would pass the test above.
     stubGroup({ needsPush: true });

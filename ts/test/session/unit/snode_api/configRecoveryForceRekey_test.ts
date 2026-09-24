@@ -106,7 +106,7 @@ describe('ConfigRecovery force rekey', () => {
     ).to.be.true;
   });
 
-  it('V25d: REFUSES a stale members view, even though everything else warrants it', async () => {
+  it('REFUSES a stale members view, even though everything else warrants it', async () => {
     // The rekey encrypts to this device's view of the members. If that view is behind, whoever was
     // added since is silently left out — and this fires precisely on devices whose config state is
     // known to be degraded, so "behind" is the expected condition rather than the unlucky one.
@@ -249,7 +249,7 @@ describe('ConfigRecovery force rekey', () => {
     expect(rekeyStub.called).to.be.false;
   });
 
-  it('V25e: refuses when the level mark is from a PREVIOUS poll', async () => {
+  it('refuses when the level mark is from a PREVIOUS poll', async () => {
     // The whole point of the poll token. A device that was level yesterday and has not completed a
     // poll since still answers true to the sticky question, and its members list may be behind by
     // exactly the member a rekey would drop. Three states, one fixture, asserting on the rekey
@@ -282,7 +282,7 @@ describe('ConfigRecovery force rekey', () => {
     ).to.be.true;
   });
 
-  it("V25f: another swarm's poll does not make this swarm's mark stale", async () => {
+  it("another swarm's poll does not make this swarm's mark stale", async () => {
     // The poll token is per swarm. A global one would refuse every rekey on a device polling more
     // than one swarm, since some other poll almost always starts between this mark and this rekey.
     stubWarranted();
@@ -415,7 +415,7 @@ describe('ConfigRecovery force rekey', () => {
       return batchStub.getCalls().map(c => c.args[0].targetNode.pubkey_ed25519);
     }
 
-    it('V25h: node A has nothing, node B has the message: bytes captured and persisted, no rekey', async () => {
+    it('node A has nothing, node B has the message: bytes captured and persisted, no rekey', async () => {
       stubSwarm({ nodeA: 'empty', nodeB: 'has-message', nodeC: 'empty' });
 
       const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
@@ -435,7 +435,7 @@ describe('ConfigRecovery force rekey', () => {
         .false;
     });
 
-    it('V25i: every node that answered is empty and one timed out: no failure, no rekey', async () => {
+    it('every node that answered is empty and one timed out: no failure, no rekey', async () => {
       stubSwarm({ nodeA: 'empty', nodeB: 'timeout', nodeC: 'empty' });
 
       const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
@@ -448,7 +448,7 @@ describe('ConfigRecovery force rekey', () => {
       expect(rekeyStub.called).to.be.false;
     });
 
-    it("V25j: a node the cached list dropped is asked again from the network's list", async () => {
+    it("a node the cached list dropped is asked again from the network's list", async () => {
       // attempt 1: B times out, and the pool sheds it from the cached list
       stubSwarm({ nodeA: 'empty', nodeB: 'timeout', nodeC: 'empty' });
       await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
@@ -470,7 +470,7 @@ describe('ConfigRecovery force rekey', () => {
       expect(rekeyStub.called).to.be.false;
     });
 
-    it('V25j counterpart: once the dropped node answers too, the failure stands', async () => {
+    it('once the dropped node answers too, the failure stands', async () => {
       stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
       cachedNodes = ['nodeA', 'nodeC'];
 
@@ -486,7 +486,7 @@ describe('ConfigRecovery force rekey', () => {
       expect(rekeyStub.callCount).to.be.eq(1);
     });
 
-    it('V25k: a failure from an earlier poll never authorises a rekey in a later one', async () => {
+    it('a failure from an earlier poll never authorises a rekey in a later one', async () => {
       // poll N: the backfill FAILS, but this poll is not level, so the rekey refuses
       stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
       ConfigRecovery.beginPollForSwarm(groupPk);
@@ -509,7 +509,7 @@ describe('ConfigRecovery force rekey', () => {
       expect(rekeyStub.called, 'a peer may have re-stored the keys since poll N').to.be.false;
     });
 
-    it('V25: every node answered empty, detection says missing, admin: exactly one rekey', async () => {
+    it('every node answered empty, detection says missing, admin: exactly one rekey', async () => {
       stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
 
       const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
@@ -520,7 +520,7 @@ describe('ConfigRecovery force rekey', () => {
       expect(rekeyStub.callCount).to.be.eq(1);
     });
 
-    it('V24a: every node empty: a failure, and the next poll does not fetch again', async () => {
+    it('every node empty: a failure, and the next poll does not fetch again', async () => {
       stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
 
       expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('failed');
