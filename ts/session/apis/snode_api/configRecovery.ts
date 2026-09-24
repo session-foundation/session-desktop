@@ -384,6 +384,39 @@ function getMissingHashes(pubkey: AccountPubkey) {
   return [...(missingHashesByPubkey.get(pubkey) ?? [])];
 }
 
+/** what detection says is missing, less anything settled within the bar */
+function unsettledMissingHashes(pubkey: AccountPubkey) {
+  return getMissingHashes(pubkey).filter(hash => {
+    const settledAt = hashSettledAt.get(hash);
+    return settledAt === undefined || nowMs() - settledAt >= HASH_BAR_MS;
+  });
+}
+
+/**
+ * EVERY active keys hash is reported missing. That, and only that, decides an expired group: one
+ * surviving keys hash still lets a new device in, so a partial miss is not expired. No keys hashes
+ * at all means no keys question was asked, which is not the same as all of them missing.
+ */
+function everyKeysHashMissing(activeKeysHashes: Array<string>, missingHashes: Array<string>) {
+  return (
+    activeKeysHashes.length > 0 && activeKeysHashes.every(hash => missingHashes.includes(hash))
+  );
+}
+
+/**
+ * Does this device's detection evidence say every active keys hash is gone from the swarm?
+ *
+ * The same evidence the expired banner is raised from, so nothing can act on a group the banner
+ * would call healthy. Holding no bytes for a keys message says nothing about whether the swarm
+ * still has it, and on a healthy group it almost always does.
+ */
+function detectionSaysEveryKeysHashMissing(
+  groupPk: GroupPubkeyType,
+  activeKeysHashes: Array<string>
+) {
+  return everyKeysHashMissing(activeKeysHashes, unsettledMissingHashes(groupPk));
+}
+
 /**
  * Which of our user configs need putting back, given the hashes reported missing.
  *
@@ -612,11 +645,7 @@ async function groupConfigsNeedingRestore(groupPk: GroupPubkeyType, missingHashe
 
     const missingKeysHashes = byConfig.groupKeys.filter(hash => missingHashes.includes(hash));
 
-    // EVERY keys hash we asked about is gone. That — and only that — is what decides an expired
-    // group: one surviving keys hash still lets a new device in, which is why a partial miss is not
-    // expired.
-    const allKeysMissing =
-      byConfig.groupKeys.length > 0 && missingKeysHashes.length === byConfig.groupKeys.length;
+    const allKeysMissing = everyKeysHashMissing(byConfig.groupKeys, missingHashes);
 
     if (missingKeysHashes.length) {
       const retained = await MetaGroupWrapperActions.activeKeyMessages(groupPk);
@@ -898,13 +927,8 @@ async function runRecoveryRound(pubkey: AccountPubkey): Promise<boolean> {
       return false;
     }
 
-    const missingHashes = getMissingHashes(pubkey).filter(
-      // barred for a bounded interval rather than for the session
-      hash => {
-        const settledAt = hashSettledAt.get(hash);
-        return settledAt === undefined || nowMs() - settledAt >= HASH_BAR_MS;
-      }
-    );
+    // barred for a bounded interval rather than for the session
+    const missingHashes = unsettledMissingHashes(pubkey);
 
     // ORDER MATTERS, and it is the only reason this works. `pruneSettledDetections` reads
     // `hashSettledAt` to decide what is finished with; `pruneExpiredBars` removes entries from it.
@@ -1222,6 +1246,7 @@ export const ConfigRecovery = {
   canRepairGroupKeys,
   backfillGroupKeysIfNeeded,
   keysBackfillHasFailedFor,
+  detectionSaysEveryKeysHashMissing,
   resetForTesting,
   waitForRecoveryForTesting,
 };

@@ -12,6 +12,10 @@ import {
 import { LibSessionUtil } from '../../../../session/utils/libsession/libsession_utils';
 import { GroupSync } from '../../../../session/utils/job_runners/jobs/GroupSyncJob';
 import { TestUtils } from '../../../test-utils';
+import { SnodePool } from '../../../../session/apis/snode_api/snodePool';
+import { SnodeAPIRetrieve } from '../../../../session/apis/snode_api/retrieveRequest';
+import { SnodeNamespaces } from '../../../../session/apis/snode_api/namespaces';
+import { sleepFor } from '../../../../session/utils/Promise';
 
 const { expect } = chai;
 
@@ -28,7 +32,13 @@ describe('ConfigRecovery force rekey', () => {
   let rekeyStub: Sinon.SinonStub;
   let backfillFailedStub: Sinon.SinonStub;
 
-  /** the state in which a rekey IS warranted: admin, keys all gone, no bytes, backfill tried */
+  /**
+   * the state in which a rekey IS warranted: admin, keys all gone from the swarm, no bytes here,
+   * backfill tried
+   *
+   * `detectedMissing` goes through the real detection store rather than a stub, so the rekey reads
+   * exactly what the banner path reads.
+   */
   function stubWarranted({
     secretKey = new Uint8Array(64).fill(7) as any,
     kicked = false,
@@ -36,7 +46,12 @@ describe('ConfigRecovery force rekey', () => {
     keysHashes = ['keyshash1'],
     retained = {} as Record<string, Uint8Array>,
     backfillFailed = true,
+    detectedMissing = null as Array<string> | null,
   } = {}) {
+    const missing = detectedMissing ?? keysHashes;
+    if (missing.length) {
+      ConfigRecovery.recordDetection(groupPk, { status: 'conclusive', missingHashes: missing });
+    }
     Sinon.stub(UserGroupsWrapperActions, 'getGroup').resolves({
       pubkeyHex: groupPk,
       secretKey,
@@ -121,6 +136,95 @@ describe('ConfigRecovery force rekey', () => {
     expect(did).to.be.false;
     expect(backfillFailedStub.called, 'PREMISE: it actually consulted the record').to.be.true;
     expect(rekeyStub.called).to.be.false;
+  });
+
+  it('REFUSES when the backfill failed but detection never saw the keys go', async () => {
+    // The state every group that predates byte retention is in on its second level poll: no bytes
+    // held and a backfill that could not get them, while the keys sit on the swarm untouched.
+    // Everything this device knows about itself says rekey; only the swarm says the group is fine.
+    stubWarranted({ detectedMissing: [] });
+    levelNow();
+    const detectionSpy = Sinon.spy(ConfigRecovery, 'detectionSaysEveryKeysHashMissing');
+
+    expect(await ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk)).to.be.false;
+    expect(backfillFailedStub.called, 'PREMISE: it got past the backfill check').to.be.true;
+    expect(detectionSpy.calledOnce, 'PREMISE: and reached the detection check').to.be.true;
+    expect(rekeyStub.called, 'no generation minted over keys the swarm still holds').to.be.false;
+  });
+
+  it('REFUSES when detection saw only SOME of the keys hashes go', async () => {
+    stubWarranted({ keysHashes: ['keyshash1', 'keyshash2'], detectedMissing: ['keyshash1'] });
+    levelNow();
+    const detectionSpy = Sinon.spy(ConfigRecovery, 'detectionSaysEveryKeysHashMissing');
+
+    expect(await ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk)).to.be.false;
+    expect(detectionSpy.calledOnce, 'PREMISE: it reached the detection check').to.be.true;
+    expect(rekeyStub.called, 'one keys hash on the swarm still lets a new device in').to.be.false;
+  });
+
+  it("the rekey reads THIS poll's backfill verdict, not the previous one", async () => {
+    // A failure recorded more than an hour ago, so this poll's backfill runs again, and this time
+    // the swarm hands back the bytes. Run beside the backfill, the rekey reads the old failure and
+    // the not-yet-merged key store and mints a generation for a group this device just repaired.
+    const keysHash = 'keyshash1';
+    let merged = false;
+    Sinon.stub(UserGroupsWrapperActions, 'getGroup').resolves({
+      pubkeyHex: groupPk,
+      secretKey: new Uint8Array(64).fill(7),
+      authData: null,
+      kicked: false,
+      destroyed: false,
+    } as any);
+    Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').resolves({
+      groupInfo: [],
+      groupMember: [],
+      groupKeys: [keysHash],
+    });
+    Sinon.stub(MetaGroupWrapperActions, 'activeKeyMessages').callsFake(
+      async (): Promise<Record<string, Uint8Array>> =>
+        merged ? { [keysHash]: new Uint8Array([1]) } : {}
+    );
+    Sinon.stub(MetaGroupWrapperActions, 'metaMerge').callsFake(async () => {
+      merged = true;
+      return 1;
+    });
+    Sinon.stub(SnodePool, 'getSwarmFor').resolves([
+      { pubkey_ed25519: 'ed', ip: '1', port: 1 },
+    ] as any);
+    const retrieveStub = Sinon.stub(SnodeAPIRetrieve, 'retrieveNextMessagesNoRetries');
+    ConfigRecovery.recordDetection(groupPk, { status: 'conclusive', missingHashes: [keysHash] });
+
+    // an earlier poll's backfill: the swarm had nothing, so a failure is recorded
+    retrieveStub.resolves([
+      { code: 200, namespace: SnodeNamespaces.ClosedGroupKeys, messages: { messages: [] } },
+    ] as any);
+    await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+    expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk), 'PREMISE: failure on record').to.be
+      .true;
+
+    // past the backfill's bar, and the swarm now has the message, a little later than instantly
+    ConfigRecovery.setNowForTesting(() => Date.now() + 2 * 60 * 60 * 1000);
+    retrieveStub.callsFake(async () => {
+      await sleepFor(5);
+      return [
+        {
+          code: 200,
+          namespace: SnodeNamespaces.ClosedGroupKeys,
+          messages: { messages: [{ hash: keysHash, data: 'AQ==', timestamp: 1, expiration: 2 }] },
+        },
+      ] as any;
+    });
+    levelNow();
+
+    const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+    // outlast the slow retrieve, so a backfill left running beside the rekey has finished too and
+    // the assertions below separate the two orders rather than catching one of them mid-flight
+    await sleepFor(20);
+
+    expect(merged, "PREMISE: this poll's backfill captured the bytes").to.be.true;
+    expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk), 'and cleared the failure').to.be.false;
+    expect(rekeyStub.called, 'no generation minted over a group this poll repaired').to.be.false;
+    expect(did).to.be.false;
   });
 
   it('REFUSES when one keys message is still recoverable', async () => {

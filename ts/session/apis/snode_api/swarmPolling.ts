@@ -606,13 +606,7 @@ export class SwarmPolling {
       // we never retained. Hanging it off the detection path would be nearly useless — by the time
       // detection fires, the message it needed to fetch is gone.
       if (PubKey.is03Pubkey(pubkey)) {
-        void ConfigRecovery.backfillGroupKeysIfNeeded(pubkey);
-
-        // The freshness fact is computed HERE and passed in, because it is a property of this poll
-        // and nothing downstream can reconstruct it: the level marker is set once per process and
-        // never says whether it is still true. A rekey encrypts to our current view of the members,
-        // so a stale view silently drops anyone added since.
-        void ConfigRecoveryForceRekey.forceRekeyIfPossible(pubkey);
+        void ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(pubkey);
       }
     }
 

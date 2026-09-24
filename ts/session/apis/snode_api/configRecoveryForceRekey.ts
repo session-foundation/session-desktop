@@ -90,6 +90,13 @@ async function forceRekeyIfPossible(groupPk: GroupPubkeyType): Promise<boolean> 
       return false;
     }
 
+    // The swarm has to have lost them, not only us. Every check above is about what this device
+    // holds, and a device that never retained the bytes holds none for a group whose keys are all
+    // still on the swarm, which describes nearly every group that predates retention.
+    if (!ConfigRecovery.detectionSaysEveryKeysHashMissing(groupPk, byConfig.groupKeys)) {
+      return false;
+    }
+
     window.log.warn(
       `ConfigRecovery: no device here can restore the keys for ${ed25519Str(groupPk)} — rekeying`
     );
@@ -108,6 +115,19 @@ async function forceRekeyIfPossible(groupPk: GroupPubkeyType): Promise<boolean> 
   }
 }
 
+/**
+ * The keys path of a level group poll: back-fill, and only once that has settled, consider a rekey.
+ *
+ * The order is the point. The rekey reads the backfill's verdict, so run beside it, it acts on the
+ * previous poll's, including a failure this backfill is about to clear. Neither call throws, and a
+ * backfill that outlasts its poll makes the rekey's own level-as-of-this-poll check refuse, which
+ * is the safe side.
+ */
+async function backfillKeysThenRekeyIfNeeded(groupPk: GroupPubkeyType) {
+  await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+  return forceRekeyIfPossible(groupPk);
+}
+
 function setNowForTesting(fn: () => number) {
   nowMs = fn;
 }
@@ -120,6 +140,7 @@ function resetForTesting() {
 
 export const ConfigRecoveryForceRekey = {
   forceRekeyIfPossible,
+  backfillKeysThenRekeyIfNeeded,
   setNowForTesting,
   resetForTesting,
 };
