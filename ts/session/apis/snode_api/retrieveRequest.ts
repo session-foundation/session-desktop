@@ -211,6 +211,13 @@ function detectExpiredConfigs({
     }
 
     ConfigRecovery.recordDetection(associatedWith, detection);
+    if (detection.status === 'conclusive') {
+      // every requested hash not reported missing is held by each snode that answered
+      ConfigRecovery.recordHeld(
+        associatedWith,
+        configHashesToBump.filter(hash => !detection.missingHashes.includes(hash))
+      );
+    }
   } catch (e) {
     window.log.warn('detectExpiredConfigs failed with:', e.message);
   }

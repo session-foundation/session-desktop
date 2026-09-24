@@ -470,6 +470,131 @@ describe('ConfigRecovery (groups)', () => {
     expect(setExpired.calledWith(true), 'and having failed, the banner goes up').to.be.true;
   });
 
+  function stubExpiredFlag() {
+    const setExpired = Sinon.stub();
+    Sinon.stub(ConvoHub, 'use').returns({
+      get: () => ({
+        getIsExpired03Group: () => false,
+        setIsExpired03Group: setExpired,
+        commit: Sinon.stub().resolves(),
+      }),
+    } as any);
+    return setExpired;
+  }
+
+  it('a failed keys re-store does not raise the banner while a keys hash survives', async () => {
+    // Expired means EVERY keys hash is gone. One still on the swarm lets a new device in, whatever
+    // happened to the re-store of the other.
+    const setExpired = stubExpiredFlag();
+    stubGroup({
+      keysHashes: [KEYS_HASH, 'keyshash2'],
+      retainedKeyMessages: { [KEYS_HASH]: new Uint8Array([9]) },
+    });
+    detectMissing([KEYS_HASH]);
+    ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+    sendStub.callsFake(async ({ sortedSubRequests }: any) =>
+      sortedSubRequests.map(() => ({ code: 500, body: {} }))
+    );
+
+    await ConfigRecovery.recoverIfNeeded(groupPk);
+
+    expect(keysStoresSent().length, 'PREMISE: the keys re-store was attempted').to.be.eq(1);
+    expect(setExpired.calledWith(true), 'keyshash2 is still on the swarm').to.be.false;
+  });
+
+  it('keys that LANDED do not raise the banner because another config in the round failed', async () => {
+    const setExpired = stubExpiredFlag();
+    stubGroup({ retainedKeyMessages: { [KEYS_HASH]: new Uint8Array([9]) } });
+    detectMissing([INFO_HASH, KEYS_HASH]);
+    ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+    sendStub.callsFake(async ({ sortedSubRequests }: any) =>
+      sortedSubRequests.map((r: unknown) => ({
+        code: r instanceof StoreGroupKeysSubRequest ? 200 : 500,
+        body: { hash: 'newhash' },
+      }))
+    );
+
+    const stored = await ConfigRecovery.recoverIfNeeded(groupPk);
+
+    expect(keysStoresSent().length, 'PREMISE: keys went back').to.be.eq(1);
+    expect(infoStoresSent().length, 'PREMISE: and so did groupInfo').to.be.eq(1);
+    expect(stored, 'PREMISE: the round as a whole did not store').to.be.false;
+    expect(setExpired.calledWith(true), 'the keys are back on the swarm').to.be.false;
+  });
+
+  it('bytes held only for keys messages that are NOT missing: nothing is re-sent', async () => {
+    // Those bytes cannot put back the hash that is gone. Sending them anyway lands every time, so
+    // it counts as progress, the backoff never grows, and the same stores go out on every poll.
+    stubGroup({
+      keysHashes: [KEYS_HASH, 'keyshash2'],
+      retainedKeyMessages: { keyshash2: new Uint8Array([9]) },
+    });
+    detectMissing([KEYS_HASH]);
+    ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+
+    await ConfigRecovery.recoverIfNeeded(groupPk);
+    await ConfigRecovery.recoverIfNeeded(groupPk);
+
+    expect(
+      (MetaGroupWrapperActions.activeKeyMessages as unknown as Sinon.SinonStub).called,
+      'PREMISE: the keys inspection ran and saw the retained bytes'
+    ).to.be.true;
+    expect(keysStoresSent().length, 'nothing that could repair the missing hash').to.be.eq(0);
+  });
+
+  it('a keys hash seen back on the swarm stops raising the banner', async () => {
+    // Driven through the real retrieve and its expire sub-response, so the detection is recorded
+    // by the production path. The expire body is the recursive `swarm` dict a snode returns for an
+    // `extend` request: per member, `updated` hashes and an `unchanged` map, which is present
+    // (possibly empty) whenever `extend` was set.
+    const setExpired = stubExpiredFlag();
+    stubGroup({ retainedKeyMessages: {} });
+    ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+    const node = { pubkey_ed25519: 'ed', ip: '1', port: 1 } as any;
+
+    const pollWithExpireSaying = async (held: boolean) => {
+      Sinon.stub(BatchRequests, 'doUnsignedSnodeBatchRequestNoRetries').resolves([
+        { code: 200, body: { messages: [], more: false, t: 1 } },
+        {
+          code: 200,
+          body: {
+            swarm: {
+              snodeA: {
+                expiry: 1,
+                signature: 'sig',
+                updated: [],
+                unchanged: held ? { [KEYS_HASH]: 2 } : {},
+              },
+            },
+          },
+        },
+      ]);
+      await SnodeAPIRetrieve.retrieveNextMessagesNoRetries(
+        node,
+        groupPk,
+        [{ lastHash: '', namespace: SnodeNamespaces.ClosedGroupKeys }],
+        us,
+        [KEYS_HASH],
+        true
+      );
+      (BatchRequests.doUnsignedSnodeBatchRequestNoRetries as unknown as Sinon.SinonStub).restore();
+      await ConfigRecovery.recoverIfNeeded(groupPk);
+    };
+
+    await pollWithExpireSaying(false);
+    expect(setExpired.callCount, 'PREMISE: missing on the swarm, so the banner went up').to.be.eq(
+      1
+    );
+
+    // a peer has put the keys back
+    await pollWithExpireSaying(true);
+
+    expect(ConfigRecovery.getMissingHashes(groupPk), 'the detection is forgotten').to.be.deep.eq(
+      []
+    );
+    expect(setExpired.callCount, 'and the banner is not raised again').to.be.eq(1);
+  });
+
   it('Q10: a dirty groupInfo does NOT block KEYS recovery', async () => {
     // The clean-only gate exists so local state cannot overwrite newer remote state.
     // Keys recovery replays the exact bytes the swarm already had, so it cannot overwrite anything,

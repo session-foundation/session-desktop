@@ -336,17 +336,35 @@ function recordDetection(pubkey: AccountPubkey, detection: ConfigExpiryDetection
   }
 
   if (!detection.missingHashes.length) {
-    // Deliberately NOT clearing what earlier polls recorded. A hash whose store FAILED is exactly
-    // the thing we want a later poll to retry, and forgetting it is not how that retry is bounded —
-    // the backoff is. So a clearing step here could only destroy findings, including on a
-    // wrongly-conclusive result, without ever preventing a redundant re-store. Hashes are dropped
-    // once SETTLED instead — see pruneSettledDetections.
+    // Not a reason to clear everything recorded earlier: this detection may have asked about only
+    // some of those hashes. Clearing is per hash seen held, in recordHeld, which is told what was
+    // asked.
     return;
   }
 
   const known = missingHashesByPubkey.get(pubkey) ?? new Set<string>();
   detection.missingHashes.forEach(hash => known.add(hash));
   missingHashesByPubkey.set(pubkey, known);
+}
+
+/**
+ * Forget detections for hashes a conclusive detection has just seen held by every snode that
+ * answered it.
+ *
+ * Without this, a hash once reported missing stays missing for the life of the process: the banner
+ * is re-raised from it every round after a peer has put the keys back, and the rekey reads it as
+ * current. A failed store we still want retried is not lost by this, because a hash the swarm holds
+ * has nothing left to retry.
+ */
+function recordHeld(pubkey: AccountPubkey, heldHashes: Array<string>) {
+  const known = missingHashesByPubkey.get(pubkey);
+  if (!known) {
+    return;
+  }
+  heldHashes.forEach(hash => known.delete(hash));
+  if (!known.size) {
+    missingHashesByPubkey.delete(pubkey);
+  }
 }
 
 /**
@@ -637,7 +655,13 @@ async function groupConfigsNeedingRestore(groupPk: GroupPubkeyType, missingHashe
     // nothing to put back. Note both flags: `kicked` is false when the group was `destroyed`, so
     // checking one alone silently misses the other population.
     if (!group || group.kicked || group.destroyed) {
-      return { needingRestore, coveredHashes, inspectedEverything: true, keysUnrecoverableHere };
+      return {
+        needingRestore,
+        coveredHashes,
+        inspectedEverything: true,
+        keysUnrecoverableHere,
+        allKeysMissing: false,
+      };
     }
 
     // Clean configs only — but this gate does NOT apply to GroupKeys.
@@ -661,13 +685,18 @@ async function groupConfigsNeedingRestore(groupPk: GroupPubkeyType, missingHashe
     if (missingKeysHashes.length) {
       const retained = await MetaGroupWrapperActions.activeKeyMessages(groupPk);
 
-      if (isEmpty(retained)) {
+      // Restorable only if we hold bytes for a hash that is actually MISSING. Bytes for other keys
+      // messages alone would re-send them every round without putting back the one that is gone,
+      // and count as progress each time, so the backoff would never grow.
+      if (!missingKeysHashes.some(hash => hash in retained)) {
         // Unrecoverable BY THIS DEVICE rather than unrecoverable: another peer holding the bytes can
-        // still put them back. Covered so it settles instead of being re-examined every poll.
+        // still put them back. Covered, so NOT settled: the hash stays in the detection store as the
+        // evidence the banner and the rekey read, until a detection sees it back on the swarm.
+        // Re-examining it each round costs no network call.
         missingKeysHashes.forEach(hash => coveredHashes.add(hash));
         keysUnrecoverableHere = allKeysMissing;
         window.log.warn(
-          `ConfigRecovery: ${missingKeysHashes.length} GroupKeys hash(es) missing for ${ed25519Str(groupPk)} and no retained bytes — cannot repair from here`
+          `ConfigRecovery: ${missingKeysHashes.length} GroupKeys hash(es) missing for ${ed25519Str(groupPk)} and no retained bytes for them — cannot repair from here`
         );
       } else {
         needingRestore.push('groupKeys');
@@ -685,7 +714,13 @@ async function groupConfigsNeedingRestore(groupPk: GroupPubkeyType, missingHashe
       });
     }
 
-    return { needingRestore, coveredHashes, inspectedEverything: true, keysUnrecoverableHere };
+    return {
+      needingRestore,
+      coveredHashes,
+      inspectedEverything: true,
+      keysUnrecoverableHere,
+      allKeysMissing,
+    };
   } catch (e) {
     // as on the user path: a throw is not a guard verdict, so nothing settles on this pass
     window.log.warn(
@@ -696,6 +731,7 @@ async function groupConfigsNeedingRestore(groupPk: GroupPubkeyType, missingHashe
       coveredHashes,
       inspectedEverything: false,
       keysUnrecoverableHere: false,
+      allKeysMissing: false,
     };
   }
 }
@@ -709,10 +745,10 @@ async function groupConfigsNeedingRestore(groupPk: GroupPubkeyType, missingHashe
 async function restoreGroupConfigs(
   groupPk: GroupPubkeyType,
   configs: Array<RestorableGroupConfig>
-): Promise<{ stored: boolean; progressed: boolean }> {
+): Promise<{ stored: boolean; progressed: boolean; keysLanded: boolean }> {
   const group = await UserGroupsWrapperActions.getGroup(groupPk);
   if (!group) {
-    return { stored: false, progressed: false };
+    return { stored: false, progressed: false, keysLanded: false };
   }
 
   const needsPushed = configs.some(c => c !== 'groupKeys');
@@ -784,7 +820,7 @@ async function restoreGroupConfigs(
 
   const allStores = restores.flatMap(r => r.stores);
   if (!allStores.length) {
-    return { stored: false, progressed: false };
+    return { stored: false, progressed: false, keysLanded: false };
   }
 
   const landed = new Map<StoreGroupConfigSubRequestForRecovery, boolean>();
@@ -865,7 +901,8 @@ async function restoreGroupConfigs(
   // poller's reactive clear. That path fires when config messages are received — but we just
   // re-stored messages we already hold, so we may never receive or re-handle them, and the flag
   // would stay set forever over keys that are back on the swarm.
-  if (fullyLanded.some(r => r.config === 'groupKeys')) {
+  const keysLanded = fullyLanded.some(r => r.config === 'groupKeys');
+  if (keysLanded) {
     try {
       const convo = ConvoHub.use().get(groupPk);
       if (convo?.getIsExpired03Group()) {
@@ -888,7 +925,7 @@ async function restoreGroupConfigs(
     await LibSessionUtil.saveDumpsToDb(groupPk);
   }
 
-  return { stored: fullyLanded.length === restores.length, progressed };
+  return { stored: fullyLanded.length === restores.length, progressed, keysLanded };
 }
 
 /**
@@ -999,17 +1036,27 @@ async function runRecoveryRound(pubkey: AccountPubkey): Promise<boolean> {
 
     const keysWereRestorable = !isUs && needingRestore.includes('groupKeys' as never);
 
-    const { stored, progressed } = isUs
+    const restore = isUs
       ? await restoreUserConfigs(needingRestore as Array<ConfigWrapperUser>)
       : await restoreGroupConfigs(
           pubkey as GroupPubkeyType,
           needingRestore as Array<RestorableGroupConfig>
         );
+    const { stored, progressed } = restore;
 
-    // We held the bytes and the re-store did not land, so the keys are still gone from the swarm
-    // and still not back. Deferring the banner was right while we had a repair in hand; once that
-    // repair fails the user needs to know. A later successful round clears it eagerly.
-    if (keysWereRestorable && !stored) {
+    // We held the bytes and the KEYS re-store did not land, so the keys are still gone from the
+    // swarm. Deferring the banner was right while we had a repair in hand; once that repair fails
+    // the user needs to know. Two conditions, both about the keys alone: whether the round as a
+    // whole stored says nothing about them (a failed groupInfo would raise the banner over keys
+    // that just landed), and a group with a keys hash still on the swarm is not expired however
+    // the re-store went. A later successful round clears it eagerly.
+    const keysStillGone =
+      keysWereRestorable &&
+      'keysLanded' in restore &&
+      !restore.keysLanded &&
+      'allKeysMissing' in inspection &&
+      inspection.allKeysMissing;
+    if (keysStillGone) {
       await setGroupExpired(pubkey as GroupPubkeyType, true);
     }
 
@@ -1305,6 +1352,7 @@ export const ConfigRecovery = {
   markMergeIncompleteForSwarm,
   localStateIsLevelWithSwarm,
   recordDetection,
+  recordHeld,
   getMissingHashes,
   recoverIfNeeded,
   canRepairGroupKeys,
