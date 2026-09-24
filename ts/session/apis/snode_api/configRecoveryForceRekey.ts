@@ -8,7 +8,7 @@ import { LibSessionUtil } from '../../utils/libsession/libsession_utils';
 import { GroupSync } from '../../utils/job_runners/jobs/GroupSyncJob';
 import { ed25519Str } from '../../utils/String';
 import { DURATION } from '../../constants';
-import { ConfigRecovery } from './configRecovery';
+import { ConfigRecovery, KeysBackfillThisPoll } from './configRecovery';
 
 /**
  * Last resort for a group whose keys are gone from the swarm and which no device here can repair:
@@ -39,7 +39,15 @@ const lastAttemptAt = new Map<GroupPubkeyType, number>();
 
 let nowMs: () => number = () => Date.now();
 
-async function forceRekeyIfPossible(groupPk: GroupPubkeyType): Promise<boolean> {
+/**
+ * @param backfillThisPoll what the backfill call in THIS poll did. Taken as a value rather than
+ * read from any store: a failure remembered from an earlier poll does not authorise this, because
+ * a peer may have re-stored the keys since.
+ */
+async function forceRekeyIfPossible(
+  groupPk: GroupPubkeyType,
+  backfillThisPoll: KeysBackfillThisPoll
+): Promise<boolean> {
   try {
     // Asked of the store rather than taken as an argument. The store stamps each level mark with
     // the poll it came from, so this compares that stamp against the poll running now — a caller
@@ -60,11 +68,11 @@ async function forceRekeyIfPossible(groupPk: GroupPubkeyType): Promise<boolean> 
       return false;
     }
 
-    // A back-fill must have RUN and still come up short. "We hold no bytes" alone cannot
-    // distinguish that from a back-fill that has never run — on a fresh install, a restored backup,
-    // or a device that has not completed a poll, those look identical and only one of them
-    // justifies this.
-    if (!ConfigRecovery.keysBackfillHasFailedFor(groupPk)) {
+    // This poll's back-fill must have asked the whole swarm and come up short. "We hold no bytes"
+    // alone cannot distinguish that from a back-fill that has never run — on a fresh install, a
+    // restored backup, or a device that has not completed a poll, those look identical and only
+    // one of them justifies this. Barred and inconclusive are not failures.
+    if (backfillThisPoll !== 'failed') {
       return false;
     }
 
@@ -118,14 +126,14 @@ async function forceRekeyIfPossible(groupPk: GroupPubkeyType): Promise<boolean> 
 /**
  * The keys path of a level group poll: back-fill, and only once that has settled, consider a rekey.
  *
- * The order is the point. The rekey reads the backfill's verdict, so run beside it, it acts on the
- * previous poll's, including a failure this backfill is about to clear. Neither call throws, and a
- * backfill that outlasts its poll makes the rekey's own level-as-of-this-poll check refuse, which
- * is the safe side.
+ * The rekey acts on the outcome of the backfill call made here and nothing else. A poll inside the
+ * backfill's bar makes no attempt, so it gets `barred` and cannot rekey on a failure an earlier
+ * poll saw. Neither call throws, and a backfill that outlasts its poll makes the rekey's own
+ * level-as-of-this-poll check refuse, which is the safe side.
  */
 async function backfillKeysThenRekeyIfNeeded(groupPk: GroupPubkeyType) {
-  await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
-  return forceRekeyIfPossible(groupPk);
+  const backfillThisPoll = await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+  return forceRekeyIfPossible(groupPk, backfillThisPoll);
 }
 
 function setNowForTesting(fn: () => number) {

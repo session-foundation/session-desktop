@@ -647,9 +647,10 @@ describe('ConfigRecovery (groups)', () => {
       retainedAfterMerge = null as Record<string, Uint8Array> | null,
       fetched = [] as Array<WireRetrieveItem>,
     } = {}) {
-      Sinon.stub(SnodePool, 'getSwarmFor').resolves([
-        { pubkey_ed25519: 'ed', ip: '1', port: 1 },
-      ] as any);
+      // one node, and the network lists the same one, so every node answered means that one did
+      const swarm = [{ pubkey_ed25519: 'ed', ip: '1', port: 1 }] as any;
+      Sinon.stub(SnodePool, 'getSwarmFor').resolves(swarm);
+      Sinon.stub(SnodePool, 'getFreshSwarmFor').resolves(swarm);
       const hashesStub = Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').resolves({
         groupInfo: [],
         groupMember: [],
@@ -669,10 +670,10 @@ describe('ConfigRecovery (groups)', () => {
     it('does nothing when we already hold bytes for every active keys hash', async () => {
       const { retrieveStub } = stubBackfill({ retained: { [KEYS_HASH]: new Uint8Array([1]) } });
 
-      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+      const outcome = await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
 
       expect(retrieveStub.called, 'no fetch when there is nothing to capture').to.be.false;
-      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk)).to.be.false;
+      expect(outcome).to.be.eq('captured');
     });
 
     it('fetches the keys namespace with NO last_hash and merges what comes back', async () => {
@@ -725,7 +726,7 @@ describe('ConfigRecovery (groups)', () => {
         { code: 200, body: { messages: [wireItem], more: false, t: 1_700_000_000_500 } },
       ]);
 
-      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+      const outcome = await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
 
       expect(batchStub.calledOnce, 'PREMISE: the real retrieve reached the network call').to.be
         .true;
@@ -735,8 +736,7 @@ describe('ConfigRecovery (groups)', () => {
         { hash: KEYS_HASH, timestampMs: wireItem.timestamp },
       ]);
       expect([...merged[0].data], 'the bytes, decoded from base64').to.be.deep.eq([1, 2, 3]);
-      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk), 'and no failure is recorded').to.be
-        .false;
+      expect(outcome).to.be.eq('captured');
     });
 
     it('PERSISTS the dump — a merge that only captures in memory dies with the process', async () => {
@@ -759,15 +759,13 @@ describe('ConfigRecovery (groups)', () => {
       expect(saveStub.calledWith(groupPk), 'and the dump was persisted for this group').to.be.true;
     });
 
-    it('records a failure when the fetch comes back EMPTY', async () => {
+    it('fails when the fetch comes back EMPTY', async () => {
       stubBackfill({ fetched: [] });
 
-      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
-
-      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk)).to.be.true;
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('failed');
     });
 
-    it('records a failure when messages ARRIVE but the bytes are still absent', async () => {
+    it('fails when messages ARRIVE but the bytes are still absent', async () => {
       // The one that separates "attempted and still absent" from "the fetch was empty". Both look
       // identical in any fixture where the swarm has nothing — which is the fixture above, and the
       // first one anyone writes. An implementation that only records the empty case passes that one
@@ -778,21 +776,19 @@ describe('ConfigRecovery (groups)', () => {
         retainedAfterMerge: {}, // merged something, still hold no bytes for KEYS_HASH
       });
 
-      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+      const outcome = await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
 
       expect(mergeStub.called, 'PREMISE: it got as far as merging').to.be.true;
-      expect(
-        ConfigRecovery.keysBackfillHasFailedFor(groupPk),
-        'a merge that did not restore the bytes is still a failed attempt'
-      ).to.be.true;
+      expect(outcome, 'a merge that did not restore the bytes is still a failed attempt').to.be.eq(
+        'failed'
+      );
     });
 
-    it('CLEARS the failure once the bytes are obtained', async () => {
-      // The record is read as "this device cannot repair this group". A device that just retained
-      // the bytes plainly can, so leaving it set would permanently misreport it to the rekey.
+    it('after the bar, a failed group is attempted again and can be captured', async () => {
       stubBackfill({ fetched: [] });
-      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
-      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk), 'failed first').to.be.true;
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'failed first').to.be.eq(
+        'failed'
+      );
 
       Sinon.restore();
       TestUtils.stubWindowLog();
@@ -800,14 +796,11 @@ describe('ConfigRecovery (groups)', () => {
       ConfigRecovery.setNowForTesting(() => Date.now() + 2 * 60 * 60 * 1000);
       stubBackfill({ retained: { [KEYS_HASH]: new Uint8Array([1]) } });
 
-      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
-
-      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk), 'cleared once we hold them').to.be
-        .false;
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('captured');
     });
 
-    it('an empty swarm is not an attempt — no failure recorded', async () => {
-      // We asked nobody, so we never learned whether the bytes are obtainable. Recording a failure
+    it('an empty swarm is not a failure', async () => {
+      // We asked nobody, so we never learned whether the bytes are obtainable. Calling it a failure
       // would let the rekey act on evidence we do not have.
       Sinon.stub(SnodePool, 'getSwarmFor').resolves([] as any);
       Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').resolves({
@@ -817,12 +810,7 @@ describe('ConfigRecovery (groups)', () => {
       });
       Sinon.stub(MetaGroupWrapperActions, 'activeKeyMessages').resolves({});
 
-      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
-
-      expect(
-        ConfigRecovery.keysBackfillHasFailedFor(groupPk),
-        'an empty swarm tells us nothing about the bytes'
-      ).to.be.false;
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('inconclusive');
     });
 
     it('does not re-attempt within the bar', async () => {
@@ -833,8 +821,7 @@ describe('ConfigRecovery (groups)', () => {
       };
       expect(retrieveStub.callCount, 'first attempt fetched').to.be.eq(1);
 
-      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
-
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('barred');
       expect(retrieveStub.callCount, 'the second is barred, not retried').to.be.eq(1);
     });
   });
