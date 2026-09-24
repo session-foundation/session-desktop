@@ -821,7 +821,12 @@ export class SwarmPolling {
       const convo = ConvoHub.use().get(pubkey);
 
       if (PubKey.is03Pubkey(pubkey) && convo) {
-        if (noConfigBeforeFetch && noConfigAfterFetch) {
+        const swarmEmptyBothSides = noConfigBeforeFetch && noConfigAfterFetch;
+        let anotherSnodeHadKeys = false;
+        let canRepairKeys = false;
+        let recoveryHoldsExpired = false;
+
+        if (swarmEmptyBothSides) {
           // Well, here we are again putting bandaids to deal with our flaky backend.
           // Sometimes (often I'd say), a snode is out of sync with its swarm but still replies with what he thinks is the swarm's content.
           // So, here we've fetched from a snode that has no lastHash, and after the fetch we still have no lastHash.
@@ -833,7 +838,6 @@ export class SwarmPolling {
           // The bandaid is checking if we've already fetched from any other snode a last hash for the keys namespace.
           // If yes, we know that the snode we just polled from reports incorrectly that the swarm to be empty.
           const swarmSnodes = await SnodePool.getSwarmFor(pubkey);
-          let foundAtLeastAHashInSwarm = false;
           let swarmIndex = 0;
           do {
             const lastHash = await this.getLastHash(
@@ -842,56 +846,55 @@ export class SwarmPolling {
               SnodeNamespaces.ClosedGroupKeys
             );
             if (lastHash) {
-              foundAtLeastAHashInSwarm = true;
+              anotherSnodeHadKeys = true;
               break; // breaking so the swarmIndex is correct here
             }
             swarmIndex++;
           } while (swarmIndex < swarmSnodes.length);
 
-          if (foundAtLeastAHashInSwarm) {
-            // considering that group as not expired
+          if (anotherSnodeHadKeys) {
             window.log.info(
               `no configs before and after fetch of group: ${ed25519Str(pubkey)} from snode ${ed25519Str(snodeEdkey)}, but another snode has config hash fetched already (${ed25519Str(swarmSnodes?.[swarmIndex]?.pubkey_ed25519)}). Group is not expired.`
             );
-          } else if (await ConfigRecovery.canRepairGroupKeys(pubkey)) {
-            // We hold the keys messages verbatim, so this is recoverable BY US: recovery will put
-            // them back on the next pass. Flagging expired here would tell the user the group is
-            // gone at the exact moment we are able to fix it.
-            //
-            // The verdict is DEFERRED behind bytes-held rather than merely corrected afterwards —
-            // setting the flag and clearing it a moment later is a visible flicker on a group that
-            // was never unrecoverable from this device.
-            window.log.info(
-              `no configs before and after fetch of group: ${ed25519Str(pubkey)}, but we retain its keys messages. Not flagging expired — recovery can repair it.`
-            );
           } else {
-            // the group appears to be expired.
-            window.log.warn(
-              `no configs before and after fetch of group: ${ed25519Str(pubkey)} from snode ${ed25519Str(snodeEdkey)}, and no other snode have one either. Group is expired.`
-            );
-            if (!convo.getIsExpired03Group()) {
-              convo.setIsExpired03Group(true);
-              await convo.commit();
+            canRepairKeys = await ConfigRecovery.canRepairGroupKeys(pubkey);
+            if (canRepairKeys) {
+              window.log.info(
+                `no configs before and after fetch of group: ${ed25519Str(pubkey)}, but we retain its keys messages. Not flagging expired — recovery can repair it.`
+              );
             }
           }
         } else if (convo.getIsExpired03Group()) {
+          // Holding config hashes, or having just fetched some, says nothing about the KEYS. The
+          // expire response does, and it is what recovery raised this flag from.
+          recoveryHoldsExpired = await ConfigRecovery.recoveryHoldsGroupExpired(pubkey);
+        }
+
+        const verdict = ConfigRecovery.expiredFlagAfterGroupPoll({
+          swarmEmptyBothSides,
+          anotherSnodeHadKeys,
+          canRepairKeys,
+          recoveryHoldsExpired,
+        });
+
+        if (verdict === 'raise' && !convo.getIsExpired03Group()) {
+          window.log.warn(
+            `no configs before and after fetch of group: ${ed25519Str(pubkey)} from snode ${ed25519Str(snodeEdkey)}, and no other snode have one either. Group is expired.`
+          );
+          convo.setIsExpired03Group(true);
+          await convo.commit();
+        } else if (verdict === 'clear' && convo.getIsExpired03Group()) {
+          // Maybe an admin came back online, or a peer re-stored the keys.
           window.log.info(
             `configs received for group marked as expired: ${ed25519Str(pubkey)}... Marking it unexpired`
           );
-
-          // Group was marked as "expired", but apparently it is not (we have hashes saved/just fetched).
-          // Maybe an admin came back online?, anyway mark the group as not expired.
           convo.setIsExpired03Group(false);
           await convo.commit();
+        } else if (recoveryHoldsExpired) {
+          window.log.info(
+            `config hashes held for group marked as expired: ${ed25519Str(pubkey)}, but every keys hash is still missing from the swarm and not held here. Leaving it expired.`
+          );
         }
-
-        // Note: the check above answers "we hold nothing and nobody gave us anything". It cannot
-        // see the case where we *do* hold config hashes and the swarm has since dropped them,
-        // because nothing new arriving looks identical to nothing having changed. That case is
-        // what the expire response tells us, and it is handled once the wrapper can attribute a
-        // hash to GroupKeys — which is what decides an 03-group expired. Deliberately not
-        // approximated in the meantime: a heuristic that can disagree with that rule is the signal
-        // proliferation this was supposed to remove.
       }
       if (!results.length) {
         return [];

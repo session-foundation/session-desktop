@@ -1002,4 +1002,29 @@ describe('ConfigRecovery (groups)', () => {
         .false;
     });
   });
+  it('expiredFlagAfterGroupPoll: the whole table', () => {
+    const verdict = (
+      swarmEmptyBothSides: boolean,
+      anotherSnodeHadKeys: boolean,
+      canRepairKeys: boolean,
+      recoveryHoldsExpired: boolean
+    ) =>
+      ConfigRecovery.expiredFlagAfterGroupPoll({
+        swarmEmptyBothSides,
+        anotherSnodeHadKeys,
+        canRepairKeys,
+        recoveryHoldsExpired,
+      });
+
+    // nothing held, nothing fetched
+    expect(verdict(true, false, false, false), 'nobody has anything').to.be.eq('raise');
+    expect(verdict(true, true, false, false), 'the snode polled is out of sync').to.be.eq('leave');
+    expect(verdict(true, false, true, false), 'we can repair it ourselves').to.be.eq('leave');
+    expect(verdict(true, false, false, true), 'recovery agrees it is expired').to.be.eq('raise');
+    // config hashes held or just fetched
+    expect(verdict(false, false, false, false), 'nothing says the keys are gone').to.be.eq('clear');
+    expect(verdict(false, false, false, true), 'the expire response says they are').to.be.eq(
+      'leave'
+    );
+  });
 });

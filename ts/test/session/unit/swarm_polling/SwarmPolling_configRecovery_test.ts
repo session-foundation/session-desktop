@@ -1,7 +1,7 @@
 import chai from 'chai';
 import { describe } from 'mocha';
 import Sinon from 'sinon';
-import { PubkeyType } from 'libsession_util_nodejs';
+import { GroupPubkeyType, PubkeyType } from 'libsession_util_nodejs';
 
 import { ConversationTypeEnum } from '../../../../models/types';
 import { Convo } from '../../../../models/conversation';
@@ -22,6 +22,8 @@ import {
 } from '../../../../webworker/workers/browser/libsession_worker_interface';
 import { SnodeNamespaces } from '../../../../session/apis/snode_api/namespaces';
 import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
+import { Data } from '../../../../data/data';
+import * as libsessionWorker from '../../../../webworker/workers/browser/libsession_worker_interface';
 import { TestUtils } from '../../../test-utils';
 import { generateFakeSnodes, stubData } from '../../../test-utils/utils';
 import { ReduxOnionSelectors } from '../../../../state/selectors/onions';
@@ -551,6 +553,108 @@ describe('SwarmPolling: config recovery on an empty poll (V22)', () => {
       expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'PREMISE: and was level').to.be
         .true;
       expect(sendStub.called).to.be.false;
+    });
+  });
+
+  describe('the expired banner across polls, for a group whose keys are all gone', () => {
+    // A member device that still has lastHashes for the group's config namespaces, while the
+    // swarm has lost every keys message and this device holds no bytes for any of them.
+    // Everything below the network call is production code: the poll, the expire sub-request and
+    // its reading, the empty-fetch check, recovery.
+    const keysHash = 'groupkeyshash1';
+    let groupPk: GroupPubkeyType;
+    /** whether the expire response reports the keys hash held by the one member that answers */
+    let swarmHoldsKeys: boolean;
+
+    beforeEach(() => {
+      groupPk = TestUtils.generateFakeClosedGroupV2PkStr();
+      swarmHoldsKeys = false;
+      const group = { pubkeyHex: groupPk, secretKey: null, authData: new Uint8Array(100) };
+      const answers: Record<string, unknown> = {
+        activeHashes: [keysHash],
+        activeHashesByConfig: { groupInfo: [], groupMember: [], groupKeys: [keysHash] },
+        activeKeyMessages: {},
+        needsPush: false,
+        metaMerge: 0,
+        infoGet: { isDestroyed: false },
+        memberGetAllPendingRemovals: [],
+        memberGet: null,
+        keysAdmin: false,
+        memberGetAll: [],
+        keyGetAll: [],
+        getGroup: group,
+      };
+      (libsessionWorker.callLibSessionWorker as unknown as Sinon.SinonStub).callsFake(
+        async ([, fn]: any) => answers[fn]
+      );
+      (
+        libsessionWorker.UserGroupsWrapperActions.getAllGroups as unknown as Sinon.SinonStub
+      ).resolves([group]);
+      Sinon.stub(SnodePool, 'getFreshSwarmFor').resolves(generateFakeSnodes(5));
+      (Data.getLastHashBySnode as unknown as Sinon.SinonStub).resolves('seenhash');
+
+      retrieveStub.restore();
+      Sinon.stub(BatchRequests, 'doUnsignedSnodeBatchRequestNoRetries').callsFake(
+        async ({ unsignedSubRequests }: any) =>
+          unsignedSubRequests.map((r: any) =>
+            r.method === 'expire'
+              ? {
+                  code: 200,
+                  body: {
+                    swarm: {
+                      snodeA: {
+                        expiry: 1,
+                        signature: 'sig',
+                        updated: [],
+                        unchanged: swarmHoldsKeys ? { [keysHash]: 2 } : {},
+                      },
+                    },
+                  },
+                }
+              : { code: 200, body: { messages: [], more: false, t: 1 } }
+          ) as any
+      );
+    });
+
+    it('stays raised from one poll to the next', async () => {
+      const convo = ConvoHub.use().getOrCreate(groupPk, ConversationTypeEnum.GROUPV2);
+      const setExpired = Sinon.spy(convo, 'setIsExpired03Group');
+
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+      expect(
+        setExpired.args.map(a => a[0]),
+        'PREMISE: poll 1 raised it'
+      ).to.be.deep.eq([true]);
+
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+
+      expect(
+        setExpired.args.map(a => a[0]),
+        'nothing changed on the swarm'
+      ).to.be.deep.eq([true]);
+      expect(convo.getIsExpired03Group()).to.be.true;
+    });
+
+    it('is cleared by the poll that sees the keys back on the swarm', async () => {
+      const convo = ConvoHub.use().getOrCreate(groupPk, ConversationTypeEnum.GROUPV2);
+      const setExpired = Sinon.spy(convo, 'setIsExpired03Group');
+
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+      expect(
+        setExpired.args.map(a => a[0]),
+        'PREMISE: poll 1 raised it'
+      ).to.be.deep.eq([true]);
+
+      // a peer has put the keys back
+      swarmHoldsKeys = true;
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+
+      expect(setExpired.args.map(a => a[0])).to.be.deep.eq([true, false]);
+      expect(convo.getIsExpired03Group()).to.be.false;
     });
   });
 

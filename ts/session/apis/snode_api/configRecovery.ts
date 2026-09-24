@@ -1323,6 +1323,57 @@ async function setGroupExpired(groupPk: GroupPubkeyType, expired: boolean) {
 }
 
 /**
+ * Does recovery's evidence hold this group expired: detection says every active keys hash is gone
+ * from the swarm, and this device holds bytes for none of them? The same condition recovery raises
+ * the banner on, asked by the poller before it clears the banner on weaker evidence.
+ *
+ * Any failure to answer returns false, which keeps the poller's own verdict.
+ */
+async function recoveryHoldsGroupExpired(groupPk: GroupPubkeyType) {
+  try {
+    const byConfig = await MetaGroupWrapperActions.activeHashesByConfig(groupPk);
+    if (!detectionSaysEveryKeysHashMissing(groupPk, byConfig.groupKeys)) {
+      return false;
+    }
+    const retained = await MetaGroupWrapperActions.activeKeyMessages(groupPk);
+    return !byConfig.groupKeys.some(hash => hash in retained);
+  } catch (e) {
+    window.log.warn(
+      `ConfigRecovery: recoveryHoldsGroupExpired failed for ${ed25519Str(groupPk)}: ${e.message}`
+    );
+    return false;
+  }
+}
+
+/**
+ * What a group poll does to the expired flag. The whole combination is decided here and only here,
+ * because two writers deciding halves of it is what made the flag alternate: the poller cleared it
+ * on every poll where this device still held config hashes, and recovery raised it again from the
+ * expire response, which is the only one of the two that can see the keys.
+ *
+ * - `swarmEmptyBothSides`: we held no config hashes and this fetch returned none. Expired, unless
+ *   another snode has given us a keys hash (the snode just polled is out of sync) or we hold the
+ *   bytes to repair it ourselves.
+ * - otherwise: not expired, unless recovery's evidence still holds it expired.
+ */
+function expiredFlagAfterGroupPoll({
+  swarmEmptyBothSides,
+  anotherSnodeHadKeys,
+  canRepairKeys,
+  recoveryHoldsExpired,
+}: {
+  swarmEmptyBothSides: boolean;
+  anotherSnodeHadKeys: boolean;
+  canRepairKeys: boolean;
+  recoveryHoldsExpired: boolean;
+}): 'raise' | 'clear' | 'leave' {
+  if (swarmEmptyBothSides) {
+    return anotherSnodeHadKeys || canRepairKeys ? 'leave' : 'raise';
+  }
+  return recoveryHoldsExpired ? 'leave' : 'clear';
+}
+
+/**
  * Do we hold the bytes to put this group's keys messages back ourselves?
  *
  * The poller asks before flagging a group expired. "Expired" means not recoverable BY THIS DEVICE,
@@ -1375,6 +1426,8 @@ export const ConfigRecovery = {
   getMissingHashes,
   recoverIfNeeded,
   canRepairGroupKeys,
+  recoveryHoldsGroupExpired,
+  expiredFlagAfterGroupPoll,
   backfillGroupKeysIfNeeded,
   detectionSaysEveryKeysHashMissing,
   resetForTesting,
