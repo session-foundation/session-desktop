@@ -678,9 +678,9 @@ describe('ConfigRecovery (groups)', () => {
         .false;
     });
 
-    it('a THROW is not an attempt — no failure recorded', async () => {
-      // We never learned whether the bytes are obtainable. Recording a failure would let the rekey
-      // act on evidence we do not have.
+    it('an empty swarm is not an attempt — no failure recorded', async () => {
+      // We asked nobody, so we never learned whether the bytes are obtainable. Recording a failure
+      // would let the rekey act on evidence we do not have.
       Sinon.stub(SnodePool, 'getSwarmFor').resolves([] as any);
       Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').resolves({
         groupInfo: [],

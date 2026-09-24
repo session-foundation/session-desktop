@@ -15,6 +15,7 @@ import { TestUtils } from '../../../test-utils';
 import { SnodePool } from '../../../../session/apis/snode_api/snodePool';
 import { SnodeAPIRetrieve } from '../../../../session/apis/snode_api/retrieveRequest';
 import { SnodeNamespaces } from '../../../../session/apis/snode_api/namespaces';
+import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
 import { sleepFor } from '../../../../session/utils/Promise';
 
 const { expect } = chai;
@@ -335,5 +336,154 @@ describe('ConfigRecovery force rekey', () => {
     now += 23 * 60 * 60 * 1000;
     await ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk);
     expect(rekeyStub.callCount, 'past 24h the group gets another chance').to.be.eq(2);
+  });
+  describe('the backfill asks the whole swarm before a rekey is considered', () => {
+    // Driven through the entry point the poller calls, with only the network call stubbed: the
+    // retrieve, the parse, the merge input, the outcome record and the rekey are production code.
+    //
+    // Per-node answers are what `doUnsignedSnodeBatchRequestNoRetries` resolves to: one entry per
+    // sub-request, `body` being the snode's JSON. A retrieve item on the wire carries `timestamp`
+    // and `expiration` (the production poller's schema requires both). A node that errors or
+    // times out makes that call throw, since it throws on anything but a 200 batch.
+    const keysHash = 'keyshash1';
+    const nodes = ['nodeA', 'nodeB', 'nodeC'];
+    let merged: boolean;
+    let batchStub: Sinon.SinonStub;
+
+    type NodeAnswer = 'empty' | 'has-message' | 'timeout';
+
+    function answer(kind: NodeAnswer) {
+      if (kind === 'timeout') {
+        throw new Error('timeout');
+      }
+      const messages =
+        kind === 'has-message'
+          ? [{ hash: keysHash, data: 'AQID', timestamp: 1_700_000_000_000, expiration: 2e12 }]
+          : [];
+      return [{ code: 200, body: { messages, more: false, t: 1_700_000_000_000 } }];
+    }
+
+    function stubSwarm(answers: Record<string, NodeAnswer>) {
+      merged = false;
+      Sinon.stub(UserGroupsWrapperActions, 'getGroup').resolves({
+        pubkeyHex: groupPk,
+        secretKey: new Uint8Array(64).fill(7),
+        authData: null,
+        kicked: false,
+        destroyed: false,
+      } as any);
+      Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').resolves({
+        groupInfo: [],
+        groupMember: [],
+        groupKeys: [keysHash],
+      });
+      Sinon.stub(MetaGroupWrapperActions, 'activeKeyMessages').callsFake(
+        async (): Promise<Record<string, Uint8Array>> =>
+          merged ? { [keysHash]: new Uint8Array([1, 2, 3]) } : {}
+      );
+      Sinon.stub(MetaGroupWrapperActions, 'metaMerge').callsFake(async (_pk, args) => {
+        merged = merged || !!args.groupKeys?.some(m => m.hash === keysHash);
+        return args.groupKeys?.length ?? 0;
+      });
+      Sinon.stub(SnodePool, 'getSwarmFor').resolves(
+        nodes.map((pubkey_ed25519, i) => ({ pubkey_ed25519, ip: `${i}`, port: i })) as any
+      );
+      batchStub = Sinon.stub(BatchRequests, 'doUnsignedSnodeBatchRequestNoRetries').callsFake(
+        async ({ targetNode }: any) => answer(answers[targetNode.pubkey_ed25519]) as any
+      );
+      // the rest of what a rekey needs: detection saw the keys go, and this poll is level
+      ConfigRecovery.recordDetection(groupPk, { status: 'conclusive', missingHashes: [keysHash] });
+      levelNow();
+    }
+
+    function nodesAsked() {
+      return batchStub.getCalls().map(c => c.args[0].targetNode.pubkey_ed25519);
+    }
+
+    it('V25d: node A has nothing, node B has the message: bytes captured and persisted, no rekey', async () => {
+      stubSwarm({ nodeA: 'empty', nodeB: 'has-message', nodeC: 'empty' });
+
+      const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+      expect(
+        nodesAsked(),
+        'asked past the empty node, and stopped once it had the bytes'
+      ).to.be.deep.eq(['nodeA', 'nodeB']);
+      expect(merged, 'the bytes from node B were merged').to.be.true;
+      expect(
+        (LibSessionUtil.saveDumpsToDb as unknown as Sinon.SinonStub).calledWith(groupPk),
+        'and persisted'
+      ).to.be.true;
+      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk)).to.be.false;
+      expect(did).to.be.false;
+      expect(rekeyStub.called, 'a message still on the swarm is re-stored, not replaced').to.be
+        .false;
+    });
+
+    it('V25e: every node that answered is empty and one timed out: no failure, no rekey', async () => {
+      stubSwarm({ nodeA: 'empty', nodeB: 'timeout', nodeC: 'empty' });
+
+      const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+      expect(nodesAsked(), 'PREMISE: every node was asked').to.be.deep.eq(nodes);
+      expect(
+        ConfigRecovery.keysBackfillHasFailedFor(groupPk),
+        'the node that timed out may be the one holding it'
+      ).to.be.false;
+      expect(did).to.be.false;
+      expect(rekeyStub.called).to.be.false;
+    });
+
+    it('V25e: an inconclusive attempt withdraws an earlier failure', async () => {
+      stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
+      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk), 'PREMISE: failed first').to.be.true;
+
+      // past the bar, and this time a node does not answer
+      ConfigRecovery.setNowForTesting(() => Date.now() + 2 * 60 * 60 * 1000);
+      batchStub.callsFake(async ({ targetNode }: any) =>
+        answer(targetNode.pubkey_ed25519 === 'nodeC' ? 'timeout' : 'empty')
+      );
+      levelNow();
+
+      await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+      expect(batchStub.callCount, 'PREMISE: the second attempt ran').to.be.eq(6);
+      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk)).to.be.false;
+      expect(rekeyStub.called, 'the latest attempt decides, not the one an hour ago').to.be.false;
+    });
+
+    it('V25: every node answered empty, detection says missing, admin: exactly one rekey', async () => {
+      stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
+
+      const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+      expect(nodesAsked(), 'PREMISE: every node was asked').to.be.deep.eq(nodes);
+      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk)).to.be.true;
+      expect(did).to.be.true;
+      expect(rekeyStub.callCount).to.be.eq(1);
+    });
+
+    it('V24a: every node empty: failure recorded, and the next poll does not fetch again', async () => {
+      stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
+
+      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk)).to.be.true;
+      expect(batchStub.callCount, 'PREMISE: the first attempt asked every node').to.be.eq(3);
+
+      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+
+      expect(batchStub.callCount, 'barred, not re-fetched').to.be.eq(3);
+      expect(ConfigRecovery.keysBackfillHasFailedFor(groupPk), 'and still recorded').to.be.true;
+    });
+
+    it('an inconclusive attempt is barred too, or a dead node means every node every poll', async () => {
+      stubSwarm({ nodeA: 'timeout', nodeB: 'empty', nodeC: 'empty' });
+
+      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+      await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+
+      expect(batchStub.callCount, 'one attempt across the swarm, not two').to.be.eq(3);
+    });
   });
 });

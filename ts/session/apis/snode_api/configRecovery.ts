@@ -30,6 +30,7 @@ import { ConvoHub } from '../../conversations';
 import { SnodePool } from './snodePool';
 import { retrieveItemWithNamespace, SnodeAPIRetrieve } from './retrieveRequest';
 import { SnodeNamespaces } from './namespaces';
+import { Snode } from '../../../data/types';
 
 type SnodeSubRequestForRecovery = StoreUserConfigSubRequest | DeleteHashesFromUserNodeSubRequest;
 
@@ -146,7 +147,8 @@ const missingHashesByPubkey = new Map<AccountPubkey, Set<string>>();
  */
 const recoveryInFlight = new Map<AccountPubkey, Promise<boolean>>();
 /**
- * Groups where a keys backfill has run and the bytes are STILL absent.
+ * Groups whose latest keys backfill FAILED: every node of the swarm answered and none of them
+ * gave us bytes for a keys hash we lack. Anything short of that is not recorded here.
  *
  * In memory on purpose. A persisted record would be a sticky negative — it would let the rekey fire
  * on evidence gathered weeks ago, after the swarm has changed underneath it. Forgetting on restart
@@ -154,6 +156,15 @@ const recoveryInFlight = new Map<AccountPubkey, Promise<boolean>>();
  * externally visible write in this feature.
  */
 const keysBackfillFailedAt = new Map<GroupPubkeyType, number>();
+/**
+ * When a backfill last STARTED for a group, for any attempt that did not end holding every byte.
+ *
+ * Separate from the failure record because the retry bar has to cover every outcome that is not
+ * success, including the ones that must not count as a failure: an inconclusive attempt retried
+ * every poll would ask every node of the swarm every few seconds. Stamped at the start so a slow
+ * attempt still running when the next poll comes round bars that poll too.
+ */
+const keysBackfillStartedAt = new Map<GroupPubkeyType, number>();
 const recoveryAttemptsBySwarm = new Map<
   AccountPubkey,
   { consecutiveFailures: number; lastAttemptAt: number }
@@ -1038,6 +1049,7 @@ function resetForTesting() {
   missingHashesByPubkey.clear();
   recoveryInFlight.clear();
   keysBackfillFailedAt.clear();
+  keysBackfillStartedAt.clear();
 }
 
 /**
@@ -1064,107 +1076,159 @@ async function keysHashesWeLackBytesFor(groupPk: GroupPubkeyType) {
 }
 
 /**
- * Re-fetch and re-merge a group's keys messages so libSession retains their bytes.
+ * The keys messages one node holds for a group, or null when that node did not answer.
+ *
+ * The retrieve layer DIRECTLY, never the poll wrapper. `pollNodeForKey` writes the namespace cursor
+ * from whatever it fetched, and this asks with NO last_hash, so routing through it would advance
+ * the cursor past messages the poll never consumed. Nothing below the retrieve writes the cursor —
+ * the only writers are that call site and the Data helper it calls — so staying outside it is
+ * sufficient here, which is not true on every platform.
+ */
+async function keysMessagesFromNode(groupPk: GroupPubkeyType, node: Snode) {
+  try {
+    const results = await SnodeAPIRetrieve.retrieveNextMessagesNoRetries(
+      node,
+      groupPk,
+      [{ lastHash: '', namespace: SnodeNamespaces.ClosedGroupKeys }],
+      UserUtils.getOurPubKeyStrFromCache(),
+      null,
+      true
+    );
+
+    // Parsed through `retrieveItemWithNamespace`, never read raw: the body is the snode's JSON,
+    // which carries `timestamp`, and `storedAt` exists only on what the parser returns.
+    return retrieveItemWithNamespace(
+      (results ?? []).filter(r => r.namespace === SnodeNamespaces.ClosedGroupKeys)
+    ).map(m => ({
+      data: fromBase64ToArray(m.data),
+      hash: m.hash,
+      // when the snode stored it, which is what the merge wants, not the envelope timestamp; the
+      // poll path passes the same value for keys messages
+      timestampMs: m.storedAt,
+    }));
+  } catch (e) {
+    // an error, a timeout or a malformed body: that node's silence is not evidence of absence
+    window.log.info(
+      `ConfigRecovery: keys backfill for ${ed25519Str(groupPk)}: ${ed25519Str(node.pubkey_ed25519)} did not answer: ${e.message}`
+    );
+    return null;
+  }
+}
+
+/**
+ * - `captured`: we hold bytes for every active keys hash.
+ * - `failed`: every node of the swarm answered and none gave us bytes for a keys hash we lack.
+ *   The only outcome the rekey may act on.
+ * - `inconclusive`: anything else. A node that errored or timed out may be the one still holding the
+ *   message, and bytes obtained for some hashes but not all mean this device can repair part of
+ *   the group, which is not the state a rekey is for either.
+ */
+type KeysBackfillOutcome = 'captured' | 'failed' | 'inconclusive';
+
+/**
+ * Re-fetch and re-merge a group's keys messages so libSession retains their bytes, asking each node
+ * of the swarm in turn until the bytes are held or every node has been asked.
  *
  * PROACTIVE, NOT ON DETECTION, and that distinction is the whole value. Detection fires when the
  * swarm has already LOST a hash — by then there is nothing left to fetch and this can do nothing.
  * This fires while the message is still there, which is the only window in which it works.
  *
+ * Every node rather than the first, because the alternative to finding the message is a rekey: one
+ * node without it says nothing about the others, and a message still held anywhere can be re-stored
+ * by the ordinary recovery path once its bytes are here.
+ *
  * Re-loading a keys message we already hold the key for is a no-op for KEY STATE (insert_key
  * early-returns) but NOT for RETENTION: that early-return path still stores the bytes and flags a
  * dump. So this is cheap and safe against a group whose keys are perfectly healthy.
- *
- * @returns whether we now hold bytes for every active keys hash.
  */
-async function backfillGroupKeys(groupPk: GroupPubkeyType): Promise<boolean> {
-  if (isEmpty(await keysHashesWeLackBytesFor(groupPk))) {
-    return true;
+async function backfillGroupKeys(groupPk: GroupPubkeyType): Promise<KeysBackfillOutcome> {
+  const lackingAtStart = await keysHashesWeLackBytesFor(groupPk);
+  if (isEmpty(lackingAtStart)) {
+    return 'captured';
   }
 
   const swarm = await SnodePool.getSwarmFor(groupPk);
-  const targetNode = swarm[0];
-  if (!targetNode) {
-    // Not an attempt — we never asked anyone. Throwing keeps the caller from recording a failure
-    // for a group we learned nothing about.
-    throw new Error('backfillGroupKeys: no snode in swarm');
+  if (isEmpty(swarm)) {
+    // we asked nobody, so we learned nothing
+    return 'inconclusive';
   }
 
-  // The retrieve layer DIRECTLY, never the poll wrapper. `pollNodeForKey` writes the namespace
-  // cursor from whatever it fetched (swarmPolling.ts:902), and this asks with NO last_hash, so
-  // routing through it would advance the cursor past messages the poll never consumed. Nothing
-  // below the retrieve writes the cursor — the only writers are that call site and the Data helper
-  // it calls — so staying outside it is sufficient here, which is not true on every platform.
-  const results = await SnodeAPIRetrieve.retrieveNextMessagesNoRetries(
-    targetNode,
-    groupPk,
-    [{ lastHash: '', namespace: SnodeNamespaces.ClosedGroupKeys }],
-    UserUtils.getOurPubKeyStrFromCache(),
-    null,
-    true
-  );
+  let everyNodeAnswered = true;
+  for (let i = 0; i < swarm.length; i++) {
+    // Sequential on purpose: the common case is that the first node has the message, and asking
+    // the rest in parallel would fetch the whole namespace from every node for every group.
+    // eslint-disable-next-line no-await-in-loop
+    const keysMessages = await keysMessagesFromNode(groupPk, swarm[i]);
+    if (keysMessages === null) {
+      everyNodeAnswered = false;
+      continue;
+    }
+    if (isEmpty(keysMessages)) {
+      continue;
+    }
 
-  // Parsed through `retrieveItemWithNamespace`, never read raw: the body is the snode's JSON,
-  // which carries `timestamp`, and `storedAt` exists only on what the parser returns. A malformed
-  // item throws, which the caller treats as no attempt rather than a failed one.
-  const keysMessages = retrieveItemWithNamespace(
-    (results ?? []).filter(r => r.namespace === SnodeNamespaces.ClosedGroupKeys)
-  ).map(m => ({
-    data: fromBase64ToArray(m.data),
-    hash: m.hash,
-    // when the snode stored it, which is what the merge wants, not the envelope timestamp; the
-    // poll path passes the same value for keys messages
-    timestampMs: m.storedAt,
-  }));
+    // eslint-disable-next-line no-await-in-loop
+    await MetaGroupWrapperActions.metaMerge(groupPk, {
+      groupInfo: [],
+      groupKeys: keysMessages,
+      groupMember: [],
+    });
 
-  if (isEmpty(keysMessages)) {
-    return false;
+    // The merge alone is not enough, and the difference is invisible in-process. Retention lives in
+    // the config DUMP, so bytes captured by a merge that never persists die with the process: the
+    // backfill appears to work and silently does not, and any test asserting within one run passes
+    // either way.
+    // eslint-disable-next-line no-await-in-loop
+    await LibSessionUtil.saveDumpsToDb(groupPk);
+
+    // eslint-disable-next-line no-await-in-loop
+    if (isEmpty(await keysHashesWeLackBytesFor(groupPk))) {
+      return 'captured';
+    }
   }
 
-  await MetaGroupWrapperActions.metaMerge(groupPk, {
-    groupInfo: [],
-    groupKeys: keysMessages,
-    groupMember: [],
-  });
+  if (!everyNodeAnswered) {
+    return 'inconclusive';
+  }
 
-  // The merge alone is not enough, and the difference is invisible in-process. Retention lives in
-  // the config DUMP, so bytes captured by a merge that never persists die with the process: the
-  // backfill appears to work and silently does not, and any test asserting within one run passes
-  // either way.
-  await LibSessionUtil.saveDumpsToDb(groupPk);
-
-  return isEmpty(await keysHashesWeLackBytesFor(groupPk));
+  // Judged on what we now retain rather than on what came back: a node can return a message under
+  // a hash we lack that the merge still does not retain, and that is no bytes obtained.
+  const lackingNow = await keysHashesWeLackBytesFor(groupPk);
+  const obtainedAny = lackingAtStart.some(hash => !lackingNow.includes(hash));
+  return obtainedAny ? 'inconclusive' : 'failed';
 }
 
 /**
- * The entry point the poller calls. Records the outcome so the rekey can tell "a backfill has run
- * and nothing can restore these" from "a backfill has never run" — two states no other predicate
- * distinguishes.
+ * The entry point the poller calls. Records the outcome so the rekey can tell "every node was
+ * asked and nothing can restore these" from every other state, none of which justifies a rekey
+ * and no other predicate distinguishes.
  */
 async function backfillGroupKeysIfNeeded(groupPk: GroupPubkeyType) {
   try {
-    const lastFailure = keysBackfillFailedAt.get(groupPk);
-    if (lastFailure !== undefined && nowMs() - lastFailure < HASH_BAR_MS) {
+    const lastStart = keysBackfillStartedAt.get(groupPk);
+    if (lastStart !== undefined && nowMs() - lastStart < HASH_BAR_MS) {
+      return;
+    }
+    keysBackfillStartedAt.set(groupPk, nowMs());
+
+    const outcome = await backfillGroupKeys(groupPk);
+
+    if (outcome === 'failed') {
+      keysBackfillFailedAt.set(groupPk, nowMs());
       return;
     }
 
-    if (await backfillGroupKeys(groupPk)) {
-      // CLEARED on success rather than left alone. This record is read as "this device cannot
-      // repair this group", and a device that just retained the bytes plainly can.
-      keysBackfillFailedAt.delete(groupPk);
-      return;
+    // The record describes the LATEST attempt, so anything else deletes it. An inconclusive attempt
+    // left an earlier failure standing would let the rekey act on the swarm as it was an hour ago,
+    // over a node that has just failed to answer.
+    keysBackfillFailedAt.delete(groupPk);
+    if (outcome === 'captured') {
+      keysBackfillStartedAt.delete(groupPk);
     }
-
-    // Means ATTEMPTED AND THE BYTES ARE STILL ABSENT — not "the fetch came back empty". A fetch
-    // returning messages that still do not restore the bytes is equally a failed attempt, and
-    // recording only the empty case leaves the group looking un-attempted forever while re-fetching
-    // the same useless messages every eligible poll.
-    // The two are indistinguishable in any fixture where the swarm holds nothing, which is the
-    // first fixture anyone writes — so the test that separates them needs a swarm that returns
-    // something.
-    keysBackfillFailedAt.set(groupPk, nowMs());
   } catch (e) {
     // A throw is not an attempt: we never learned whether the bytes are obtainable, so recording a
     // failure would let the rekey act on evidence we do not have.
+    keysBackfillFailedAt.delete(groupPk);
     window.log.warn(
       `ConfigRecovery: keys backfill for ${ed25519Str(groupPk)} failed: ${e.message}`
     );
