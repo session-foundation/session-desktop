@@ -200,11 +200,10 @@ async function handleMetaMergeResults(groupPk: GroupPubkeyType) {
  * the catch below is deliberate, which is exactly why the outcome has to be returned rather than
  * inferred from the call completing.
  *
- * Note: this currently reports only whether the merge THREW, not whether it was lossy. libSession's
- * metaMerge does return how many messages it took in, but the pinned wrapper's typings declare it
- * `void` and discard the value — fixed in the wrapper alongside the group-recovery work, and the
- * count comparison lands here once that release is pinned. Inert until then: nothing acts on a
- * group swarm being marked level, because group recovery is not implemented yet.
+ * A merge can also be LOSSY without throwing: metaMerge returns how many messages it took in, and a
+ * groupInfo or groupMember message it could not merge is simply not counted. So the count is
+ * compared, as on the user path. metaMerge counts every keys message it is given, so this cannot
+ * see a keys message that loaded nothing.
  */
 async function handleGroupSharedConfigMessages(
   groupConfigMessages: Array<RetrieveMessageItemWithNamespace>,
@@ -251,7 +250,7 @@ async function handleGroupSharedConfigMessages(
       } for groupPk:${ed25519Str(groupPk)}`
     );
     // do the merge with our current state
-    await MetaGroupWrapperActions.metaMerge(groupPk, toMerge);
+    const mergedCount = await MetaGroupWrapperActions.metaMerge(groupPk, toMerge);
 
     await handleMetaMergeResults(groupPk);
 
@@ -266,7 +265,14 @@ async function handleGroupSharedConfigMessages(
         groupPk,
       }) as any
     );
-    return true;
+
+    const fetchedCount = infos.length + members.length + keys.length;
+    if (mergedCount !== fetchedCount) {
+      window.log.warn(
+        `handleGroupSharedConfigMessages: merged ${mergedCount}/${fetchedCount} config messages for ${ed25519Str(groupPk)}`
+      );
+    }
+    return mergedCount === fetchedCount;
   } catch (e) {
     window.log.warn(
       `handleGroupSharedConfigMessages of ${groupConfigMessages.length} failed with ${e.message}`

@@ -23,6 +23,9 @@ import { SnodePool } from '../../../../session/apis/snode_api/snodePool';
 import { SnodeAPIRetrieve } from '../../../../session/apis/snode_api/retrieveRequest';
 import { SnodeNamespaces } from '../../../../session/apis/snode_api/namespaces';
 import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
+import { SwarmPollingGroupConfig } from '../../../../session/apis/snode_api/swarm_polling_config/SwarmPollingGroupConfig';
+import * as libsessionWorker from '../../../../webworker/workers/browser/libsession_worker_interface';
+import { GroupSync } from '../../../../session/utils/job_runners/jobs/GroupSyncJob';
 
 const { expect } = chai;
 
@@ -956,5 +959,60 @@ describe('ConfigRecovery (groups)', () => {
       await ConfigRecovery.recoverIfNeeded(groupPk),
       'the guard released, so the retry is admitted'
     ).to.be.true;
+  });
+  describe('the group merge verdict', () => {
+    // What the poller reads to decide whether this swarm is level. A merge that throws is caught
+    // and reported; one that silently takes in fewer messages than it was given has to be caught
+    // from metaMerge's count, which is the number of messages it took in.
+    function stubMergeTookIn(count: number) {
+      Sinon.stub(ConvoHub, 'use').returns({ get: () => undefined } as any);
+      Sinon.stub(GroupSync, 'queueNewJobIfNeeded').resolves();
+      const answers: Record<string, unknown> = {
+        metaMerge: count,
+        infoGet: { isDestroyed: false },
+        memberGetAllPendingRemovals: [],
+        memberGetAll: [],
+        memberGet: null,
+        keysAdmin: false,
+      };
+      return Sinon.stub(libsessionWorker, 'callLibSessionWorker').callsFake(
+        async ([, fn]: any) => answers[fn]
+      );
+    }
+
+    const info = (hash: string) => ({
+      hash,
+      data: 'AQID',
+      storedAt: 1,
+      expiration: 2,
+      namespace: SnodeNamespaces.ClosedGroupInfo,
+    });
+
+    it('everything fetched was taken in: level', async () => {
+      const worker = stubMergeTookIn(2);
+
+      const verdict = await SwarmPollingGroupConfig.handleGroupSharedConfigMessages(
+        [info('i1'), info('i2')],
+        groupPk
+      );
+
+      expect(
+        worker.getCalls().some(c => (c.args[0] as any)[1] === 'metaMerge'),
+        'PREMISE: the merge ran'
+      ).to.be.true;
+      expect(verdict).to.be.true;
+    });
+
+    it('a merge that took in 1 of 2 without throwing: NOT level', async () => {
+      stubMergeTookIn(1);
+
+      const verdict = await SwarmPollingGroupConfig.handleGroupSharedConfigMessages(
+        [info('i1'), info('i2')],
+        groupPk
+      );
+
+      expect(verdict, 'one message was dropped, so the swarm holds config we never read').to.be
+        .false;
+    });
   });
 });
