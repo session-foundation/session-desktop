@@ -573,6 +573,27 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
         .true;
       expect(sendStub.called).to.be.false;
     });
+
+    it('a poll inside the extension cooldown sends no expire and records nothing', async () => {
+      // A throttled poll asks the swarm nothing about our hashes, so it has learned nothing: the
+      // silence must not read as "none of them unchanged", which is every hash gone.
+      ConfigTtlExtensionThrottle.recordSuccessfulExtension(ourNumber);
+      const batch = stubNetwork({ swarmHolds: false });
+      const recordDetection = Sinon.spy(ConfigRecovery, 'recordDetection');
+      const recordHeld = Sinon.spy(ConfigRecovery, 'recordHeld');
+
+      await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+      await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+      expect(batch.called, 'PREMISE: the poll went out').to.be.true;
+      expect(expireAskedAbout(batch), 'no expire inside the cooldown').to.be.deep.eq([]);
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'PREMISE: and was level').to.be
+        .true;
+      expect(recordDetection.called, 'nothing recorded as missing').to.be.false;
+      expect(recordHeld.called, 'nor as held').to.be.false;
+      expect(ConfigRecovery.getMissingHashes(ourNumber)).to.be.deep.eq([]);
+      expect(sendStub.called, 'so nothing is re-stored').to.be.false;
+    });
   });
 
   describe('the expired banner across polls, for a group whose keys are all gone', () => {
