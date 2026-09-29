@@ -22,6 +22,7 @@ import { ConvoHub } from '../../../../session/conversations';
 import { SnodePool } from '../../../../session/apis/snode_api/snodePool';
 import { SnodeAPIRetrieve } from '../../../../session/apis/snode_api/retrieveRequest';
 import { SnodeNamespaces } from '../../../../session/apis/snode_api/namespaces';
+import { ConfigTtlExtensionThrottle } from '../../../../session/apis/snode_api/configTtlExtensionThrottle';
 import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
 import { SwarmPollingGroupConfig } from '../../../../session/apis/snode_api/swarm_polling_config/SwarmPollingGroupConfig';
 import * as libsessionWorker from '../../../../webworker/workers/browser/libsession_worker_interface';
@@ -132,6 +133,8 @@ describe('ConfigRecovery (groups)', () => {
   beforeEach(() => {
     TestUtils.stubWindowLog();
     ConfigRecovery.resetForTesting();
+    // module state keyed by swarm; without this, one test's successful extension throttles the next
+    ConfigTtlExtensionThrottle.resetForTesting();
     us = TestUtils.generateFakePubKeyStr();
     groupPk = TestUtils.generateFakeClosedGroupV2PkStr();
     Sinon.stub(UserUtils, 'getOurPubKeyStrFromCache').returns(us);
@@ -597,7 +600,9 @@ describe('ConfigRecovery (groups)', () => {
       1
     );
 
-    // a peer has put the keys back
+    // A peer has put the keys back. The next poll that learns it is the next one to extend, an hour
+    // on: reset the throttle to stand for that hour passing.
+    ConfigTtlExtensionThrottle.resetForTesting();
     await pollWithExpireSaying(true);
 
     expect(ConfigRecovery.getMissingHashes(groupPk), 'the detection is forgotten').to.be.deep.eq(

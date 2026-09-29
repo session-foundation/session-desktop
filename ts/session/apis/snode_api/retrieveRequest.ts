@@ -27,6 +27,7 @@ import { NetworkTime } from '../../../util/NetworkTime';
 import { detectMissingConfigHashes } from './configExpiryDetection';
 import { ConfigRecovery } from './configRecovery';
 import { BatchResultEntry } from './BatchResultEntry';
+import { ConfigTtlExtensionThrottle } from './configTtlExtensionThrottle';
 
 type RetrieveParams = {
   pubkey: string;
@@ -243,11 +244,15 @@ async function retrieveNextMessagesNoRetries(
   configHashesToBump: Array<string> | null,
   allow401s: boolean
 ): Promise<RetrieveMessagesResultsBatched> {
+  const hashesToExtend =
+    configHashesToBump?.length && ConfigTtlExtensionThrottle.isDue(associatedWith)
+      ? configHashesToBump
+      : null;
   const rawRequests = await buildRetrieveRequest(
     namespacesAndLastHashes,
     associatedWith,
     ourPubkey,
-    configHashesToBump
+    hashesToExtend
   );
 
   // let exceptions bubble up
@@ -280,7 +285,7 @@ async function retrieveNextMessagesNoRetries(
     // neighbour's messages.
     //
     // Compare against `rawRequests`, never against `namespacesAndLastHashes.length` or that +1.
-    // The `expire` sub-request is appended only when there are config hashes to bump, so a bound
+    // The `expire` sub-request is appended only on a poll that extends config hashes, so a bound
     // written to allow for both admits two lengths — and two accepted lengths is the same hole as a
     // filter: with `expire` appended, a response that dropped one retrieve result lands on the lower
     // bound, passes, and then the LAST namespace is handed the expire result as its messages.
@@ -301,27 +306,34 @@ async function retrieveNextMessagesNoRetries(
       );
     }
     // Safe to read both `length - 1` slots as a pair only because the check above admits exactly
-    // one length: `configHashesToBump` being set means `buildRetrieveRequest` appended the expire
+    // one length: `hashesToExtend` being set means `buildRetrieveRequest` appended the expire
     // sub-request last, and the result array is now known to be the same length. Loosen that check
     // and this pairs an expire request with a retrieve response.
-    if (configHashesToBump?.length) {
+    if (hashesToExtend?.length && results.length === namespacesAndLastHashes.length + 1) {
       const lastResult = results[results.length - 1];
       if (lastResult?.code !== 200) {
         // the update expiry of our config messages didn't work.
         window.log.warn(
           `the update expiry of our tracked config hashes didn't work: ${JSON.stringify(lastResult)}`
         );
-      } else if (PubKey.is03Pubkey(associatedWith) || PubKey.is05Pubkey(associatedWith)) {
+      } else {
+        ConfigTtlExtensionThrottle.recordSuccessfulExtension(associatedWith);
+
+        // Only a poll that sent the expire learns anything: a throttled one sent none, so it
+        // records nothing rather than reading the silence as every hash gone.
+        //
         // Narrowed with a real check rather than a cast. `associatedWith` is a `string` all the way
         // down the poller, but recovery keys its per-swarm state on an ACCOUNT pubkey, and anything
         // that is neither `03` nor `05` names no swarm we could recover — so skipping is right, not
         // merely type-convenient.
-        detectExpiredConfigs({
-          associatedWith,
-          configHashesToBump,
-          expireSubRequest: rawRequests[rawRequests.length - 1],
-          expireResult: lastResult,
-        });
+        if (PubKey.is03Pubkey(associatedWith) || PubKey.is05Pubkey(associatedWith)) {
+          detectExpiredConfigs({
+            associatedWith,
+            configHashesToBump: hashesToExtend,
+            expireSubRequest: rawRequests[rawRequests.length - 1],
+            expireResult: lastResult,
+          });
+        }
       }
     }
 

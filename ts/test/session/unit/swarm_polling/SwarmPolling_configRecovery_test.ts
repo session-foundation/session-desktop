@@ -22,6 +22,7 @@ import {
 } from '../../../../webworker/workers/browser/libsession_worker_interface';
 import { SnodeNamespaces } from '../../../../session/apis/snode_api/namespaces';
 import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
+import { ConfigTtlExtensionThrottle } from '../../../../session/apis/snode_api/configTtlExtensionThrottle';
 import { Data } from '../../../../data/data';
 import * as libsessionWorker from '../../../../webworker/workers/browser/libsession_worker_interface';
 import { TestUtils } from '../../../test-utils';
@@ -95,6 +96,8 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
     // because an earlier test file happened to create it.
     TestUtils.stubWindowFeatureFlags();
     TestUtils.stubWindowLog();
+    // keyed by swarm, and every test here polls the same one
+    ConfigTtlExtensionThrottle.resetForTesting();
     ConvoHub.use().reset();
     ConfigRecovery.resetForTesting();
     Sinon.stub(UserSync, 'queueNewJobIfNeeded').resolves();
@@ -664,8 +667,10 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
         'PREMISE: poll 1 raised it'
       ).to.be.deep.eq([true]);
 
-      // a peer has put the keys back
+      // A peer has put the keys back. The next poll that learns it is the next one to extend, an
+      // hour on: reset the throttle to stand for that hour passing.
       swarmHoldsKeys = true;
+      ConfigTtlExtensionThrottle.resetForTesting();
       await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
       await ConfigRecovery.waitForRecoveryForTesting(groupPk);
 
