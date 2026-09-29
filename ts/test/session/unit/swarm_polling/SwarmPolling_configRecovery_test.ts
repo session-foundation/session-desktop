@@ -24,6 +24,7 @@ import { SnodeNamespaces } from '../../../../session/apis/snode_api/namespaces';
 import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
 import { ConfigTtlExtensionThrottle } from '../../../../session/apis/snode_api/configTtlExtensionThrottle';
 import { Data } from '../../../../data/data';
+import { sleepFor } from '../../../../session/utils/Promise';
 import * as libsessionWorker from '../../../../webworker/workers/browser/libsession_worker_interface';
 import { TestUtils } from '../../../test-utils';
 import { generateFakeSnodes, stubData } from '../../../test-utils/utils';
@@ -508,6 +509,38 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
       sendStub.called,
       'a thrown recovery consumed no backoff and barred nothing — the hash is still ours to fix'
     ).to.be.true;
+  });
+
+  it('a poll that DISCARDED its fetch because our hashes were reset mid-fetch is not level', async () => {
+    // pollNodeForKey's own discard path: the cursor is reset while the fetch is in flight, so the
+    // poll drops what it fetched and returns nothing. That arrives as an empty result set from a
+    // snode that did answer, and we have not merged whatever the swarm holds.
+    let reset = false;
+    (Data.getLastHashBySnode as unknown as Sinon.SinonStub).callsFake(async () =>
+      reset ? undefined : 'seenhash'
+    );
+    stubData('clearLastHashesForConvoId').resolves();
+    retrieveStub.callsFake(async (...args: Parameters<typeof emptySwarm>) => {
+      // both polled snodes read their cursors before either fetch returns, as on the network
+      await sleepFor(5);
+      if (!reset) {
+        reset = true;
+        await swarmPolling.resetLastHashesForConversation(ourNumber);
+      }
+      return emptySwarm(...args);
+    });
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(retrieveStub.callCount, 'PREMISE: both fetches ran').to.be.eq(2);
+    expect(reset, 'PREMISE: and the reset landed during them').to.be.true;
+    expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber)).to.be.false;
+    expect(sendStub.called, 'nothing re-stored over a fetch we threw away').to.be.false;
   });
 
   describe('detection through the real retrieve', () => {
