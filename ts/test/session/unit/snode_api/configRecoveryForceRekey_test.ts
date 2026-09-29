@@ -326,6 +326,22 @@ describe('ConfigRecovery force rekey', () => {
     expect(rekeyStub.callCount, 'exactly one generation minted').to.be.eq(1);
   });
 
+  it('the rekey cooldown does not hold after the clock moves backwards', async () => {
+    stubWarranted();
+    levelNow();
+    let now = 100 * 24 * 60 * 60 * 1000;
+    ConfigRecoveryForceRekey.setNowForTesting(() => now);
+    rekeyStub.rejects(new Error('swarm unreachable'));
+    await ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk, 'failed');
+    expect(rekeyStub.callCount, 'PREMISE: attempted, and the cooldown stamped').to.be.eq(1);
+
+    rekeyStub.resolves(undefined as any);
+    now -= 25 * 60 * 60 * 1000;
+    await ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk, 'failed');
+
+    expect(rekeyStub.callCount, 'a clock moved back a day did not hold it').to.be.eq(2);
+  });
+
   it('the 24h cooldown lapses — a failed rekey is retried, but not before 24h', async () => {
     // The cooldown is a SEPARATE guard from the once-per-session set above, and it is the only one
     // of the two that can lapse: the session set is only written on success, so the cooldown's
@@ -614,6 +630,19 @@ describe('ConfigRecovery force rekey', () => {
       expect(await lastOutcome(), 'the live swarm was never seen').to.be.eq('inconclusive');
       expect(did).to.be.false;
       expect(rekeyStub.called).to.be.false;
+    });
+
+    it('the backfill bar does not hold after the clock moves backwards', async () => {
+      stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
+      const t0 = 1_700_000_000_000;
+      ConfigRecovery.setNowForTesting(() => t0);
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'PREMISE').to.be.eq('failed');
+      const fetches = batchStub.callCount;
+
+      ConfigRecovery.setNowForTesting(() => t0 - 2 * 60 * 60 * 1000);
+
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('failed');
+      expect(batchStub.callCount, 'it fetched again').to.be.greaterThan(fetches);
     });
 
     describe('with the rekey entry replaced by a no-op', () => {

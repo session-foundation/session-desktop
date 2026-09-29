@@ -63,8 +63,11 @@ async function forceRekeyIfPossible(
       return false;
     }
 
+    // A negative elapsed time means the clock moved backwards and counts as lapsed, or a clock moved
+    // back a day would hold a stuck group off for that whole day.
     const previous = lastAttemptAt.get(groupPk);
-    if (previous !== undefined && nowMs() - previous < REKEY_COOLDOWN_MS) {
+    const sincePrevious = previous === undefined ? undefined : nowMs() - previous;
+    if (sincePrevious !== undefined && sincePrevious >= 0 && sincePrevious < REKEY_COOLDOWN_MS) {
       return false;
     }
 

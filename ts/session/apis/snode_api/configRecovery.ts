@@ -394,9 +394,8 @@ function pruneSettledDetections(pubkey: AccountPubkey) {
  * as the defect it fixes.
  */
 function pruneExpiredBars() {
-  const now = nowMs();
   hashSettledAt.forEach((settledAt, hash) => {
-    if (now - settledAt >= HASH_BAR_MS) {
+    if (!stillWithin(settledAt, HASH_BAR_MS)) {
       hashSettledAt.delete(hash);
     }
   });
@@ -406,11 +405,23 @@ function getMissingHashes(pubkey: AccountPubkey) {
   return [...(missingHashesByPubkey.get(pubkey) ?? [])];
 }
 
+/**
+ * Has less than `intervalMs` passed since `sinceMs`? Every recovery timer asks through here.
+ *
+ * A negative elapsed time means the clock moved backwards, and it counts as LAPSED. Read as "still
+ * within", a clock moved back a day would hold the bar, the backoff or the backfill off for that
+ * whole day, on exactly the devices whose state already looks wrong.
+ */
+function stillWithin(sinceMs: number, intervalMs: number) {
+  const elapsedMs = nowMs() - sinceMs;
+  return elapsedMs >= 0 && elapsedMs < intervalMs;
+}
+
 /** what detection says is missing, less anything settled within the bar */
 function unsettledMissingHashes(pubkey: AccountPubkey) {
   return getMissingHashes(pubkey).filter(hash => {
     const settledAt = hashSettledAt.get(hash);
-    return settledAt === undefined || nowMs() - settledAt >= HASH_BAR_MS;
+    return settledAt === undefined || !stillWithin(settledAt, HASH_BAR_MS);
   });
 }
 
@@ -1023,7 +1034,7 @@ async function runRecoveryRound(pubkey: AccountPubkey): Promise<boolean> {
     // getting chances instead of being written off for the session.
     const previous = recoveryAttemptsBySwarm.get(pubkey);
     const consecutiveFailures = previous?.consecutiveFailures ?? 0;
-    if (previous && nowMs() - previous.lastAttemptAt < backoffMsFor(consecutiveFailures)) {
+    if (previous && stillWithin(previous.lastAttemptAt, backoffMsFor(consecutiveFailures))) {
       return false;
     }
 
@@ -1278,7 +1289,7 @@ async function backfillGroupKeys(groupPk: GroupPubkeyType): Promise<KeysBackfill
 async function backfillGroupKeysIfNeeded(groupPk: GroupPubkeyType): Promise<KeysBackfillThisPoll> {
   try {
     const lastStart = keysBackfillStartedAt.get(groupPk);
-    if (lastStart !== undefined && nowMs() - lastStart < HASH_BAR_MS) {
+    if (lastStart !== undefined && stillWithin(lastStart, HASH_BAR_MS)) {
       return 'barred';
     }
     keysBackfillStartedAt.set(groupPk, nowMs());

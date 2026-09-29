@@ -36,6 +36,7 @@ import { PollForGroup, PollForLegacy, PollForUs } from './pollingTypes';
 import { retrieveItemWithNamespace, SnodeAPIRetrieve } from './retrieveRequest';
 import { ConfigRecovery } from './configRecovery';
 import { ConfigRecoveryForceRekey } from './configRecoveryForceRekey';
+import { ConfigTtlExtensionThrottle } from './configTtlExtensionThrottle';
 import { SnodePool } from './snodePool';
 import { SwarmPollingGroupConfig } from './swarm_polling_config/SwarmPollingGroupConfig';
 import { SwarmPollingUserConfig } from './swarm_polling_config/SwarmPollingUserConfig';
@@ -485,6 +486,9 @@ export class SwarmPolling {
     // would be the poll that just finished, and the rekey would compare a mark against its own poll
     // and always agree.
     ConfigRecovery.beginPollForSwarm(pubkey);
+    // Read before any snode is asked: the first extend to succeed starts the cooldown, and the
+    // question here is whether THIS poll extends, not whether the next one may.
+    const pollExtendsConfigTtls = ConfigTtlExtensionThrottle.isDue(pubkey);
     const namespaces = this.getNamespacesToPollFrom(type);
     const swarmSnodes = await SnodePool.getSwarmFor(pubkey);
     let resultsFromAllNamespaces: RetrieveMessagesResultsMergedBatched | null;
@@ -609,7 +613,11 @@ export class SwarmPolling {
       // a hash the swarm has LOST; the backfill acts on a hash the swarm still HAS but whose bytes
       // we never retained. Hanging it off the detection path would be nearly useless — by the time
       // detection fires, the message it needed to fetch is gone.
-      if (PubKey.is03Pubkey(pubkey)) {
+      //
+      // Only on a poll that sends a TTL extend, so the backfill and the detection the rekey reads
+      // come from the same polls. A poll that sends one and fails still counts: a failed extend
+      // starts no cooldown, so the next poll sends it again.
+      if (PubKey.is03Pubkey(pubkey) && pollExtendsConfigTtls) {
         void ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(pubkey);
       }
     }

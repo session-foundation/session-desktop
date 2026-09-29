@@ -25,6 +25,8 @@ import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
 import { ConfigTtlExtensionThrottle } from '../../../../session/apis/snode_api/configTtlExtensionThrottle';
 import { Data } from '../../../../data/data';
 import { sleepFor } from '../../../../session/utils/Promise';
+import { ConfigRecoveryForceRekey } from '../../../../session/apis/snode_api/configRecoveryForceRekey';
+import { GroupSync } from '../../../../session/utils/job_runners/jobs/GroupSyncJob';
 import * as libsessionWorker from '../../../../webworker/workers/browser/libsession_worker_interface';
 import { TestUtils } from '../../../test-utils';
 import { generateFakeSnodes, stubData } from '../../../test-utils/utils';
@@ -730,6 +732,146 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
 
       expect(setExpired.args.map(a => a[0])).to.be.deep.eq([true, false]);
       expect(convo.getIsExpired03Group()).to.be.false;
+    });
+  });
+
+  describe('the keys backfill rides on polls that send a TTL extend', () => {
+    // An admin device holding no bytes for a keys message the swarm has lost from every node. Real
+    // poller, real retrieve and real backfill; only the network and the libsession worker are
+    // stubbed. A backfill fetch is the one batch that asks for the keys namespace alone.
+    const keysHash = 'groupkeyshash1';
+    let groupPk: GroupPubkeyType;
+    let workerCalls: Array<string>;
+    let expireCode: number;
+    let batch: Sinon.SinonStub;
+    let keysPath: Sinon.SinonSpy;
+
+    const isBackfillFetch = (c: Sinon.SinonSpyCall) =>
+      c.args[0].unsignedSubRequests.length === 1 &&
+      c.args[0].unsignedSubRequests[0].namespace === SnodeNamespaces.ClosedGroupKeys;
+    const sentExpire = (c: Sinon.SinonSpyCall) =>
+      c.args[0].unsignedSubRequests.some((r: any) => r.method === 'expire');
+
+    /** one poll, run to the end of the backfill and rekey it set off */
+    async function poll() {
+      const before = batch.callCount;
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+      await Promise.all(keysPath.getCalls().map(c => c.returnValue));
+      const calls = batch.getCalls().slice(before);
+      return {
+        backfillFetches: calls.filter(isBackfillFetch).length,
+        sentExpire: calls.some(sentExpire),
+      };
+    }
+
+    beforeEach(() => {
+      groupPk = TestUtils.generateFakeClosedGroupV2PkStr();
+      workerCalls = [];
+      expireCode = 200;
+      const group = { pubkeyHex: groupPk, secretKey: new Uint8Array(64).fill(7), authData: null };
+      const answers: Record<string, unknown> = {
+        activeHashes: [keysHash],
+        activeHashesByConfig: { groupInfo: [], groupMember: [], groupKeys: [keysHash] },
+        activeKeyMessages: {},
+        needsPush: false,
+        metaMerge: 0,
+        infoGet: { isDestroyed: false },
+        memberGetAllPendingRemovals: [],
+        memberGet: null,
+        keysAdmin: false,
+        memberGetAll: [],
+        keyGetAll: [],
+        getGroup: group,
+      };
+      (libsessionWorker.callLibSessionWorker as unknown as Sinon.SinonStub).callsFake(
+        async ([, fn]: any) => {
+          workerCalls.push(fn);
+          return answers[fn];
+        }
+      );
+      (
+        libsessionWorker.UserGroupsWrapperActions.getAllGroups as unknown as Sinon.SinonStub
+      ).resolves([group]);
+      Sinon.stub(SnodePool, 'getFreshSwarmFor').resolves(generateFakeSnodes(5));
+      Sinon.stub(GroupSync, 'queueNewJobIfNeeded').resolves();
+      (Data.getLastHashBySnode as unknown as Sinon.SinonStub).resolves('seenhash');
+      keysPath = Sinon.spy(ConfigRecoveryForceRekey, 'backfillKeysThenRekeyIfNeeded');
+
+      retrieveStub.restore();
+      batch = Sinon.stub(BatchRequests, 'doUnsignedSnodeBatchRequestNoRetries').callsFake(
+        async ({ unsignedSubRequests }: any) =>
+          unsignedSubRequests.map((r: any) =>
+            r.method === 'expire'
+              ? {
+                  code: expireCode,
+                  body: {
+                    swarm: {
+                      snodeA: { expiry: 1, signature: 'sig', updated: [], unchanged: {} },
+                    },
+                  },
+                }
+              : { code: 200, body: { messages: [], more: false, t: 1 } }
+          ) as any
+      );
+    });
+
+    afterEach(() => {
+      ConfigRecovery.setNowForTesting(() => Date.now());
+    });
+
+    it('the first poll after a restart backfills', async () => {
+      const first = await poll();
+
+      expect(first.sentExpire, 'PREMISE: a fresh throttle extends').to.be.true;
+      expect(first.backfillFetches, 'and the backfill ran on that same poll').to.be.greaterThan(0);
+    });
+
+    it('keys are fetched only on polls that send an extend, and the rekey still fires', async () => {
+      // The backfill bar and the extend cooldown are both an hour but start at different moments,
+      // so the bar is let lapse here while the cooldown still holds: only the extend gate can keep
+      // the second poll from fetching.
+      const first = await poll();
+      expect(first.sentExpire && first.backfillFetches > 0, 'poll 1 extends and backfills').to.be
+        .true;
+
+      ConfigRecovery.setNowForTesting(() => Date.now() + 2 * 60 * 60 * 1000);
+      const second = await poll();
+      expect(second.sentExpire, 'PREMISE: poll 2 is inside the cooldown').to.be.false;
+      expect(second.backfillFetches, 'so it fetches no keys, though the bar has lapsed').to.be.eq(
+        0
+      );
+
+      ConfigTtlExtensionThrottle.resetForTesting(); // the cooldown's hour has passed too
+      ConfigRecovery.setNowForTesting(() => Date.now() + 4 * 60 * 60 * 1000);
+      const third = await poll();
+      expect(third.sentExpire && third.backfillFetches > 0, 'poll 3 extends and backfills').to.be
+        .true;
+
+      expect(
+        workerCalls.filter(fn => fn === 'keyRekey').length,
+        'the rekey fired, on an extend poll'
+      ).to.be.eq(1);
+    });
+
+    it('a failing extend: backfill at most once within its bar, detection only from the extend that answered', async () => {
+      expireCode = 500;
+      const n = await poll();
+      expect(n.sentExpire, 'PREMISE: poll N sent an extend').to.be.true;
+      expect(n.backfillFetches, 'and backfilled, since it sent one').to.be.greaterThan(0);
+      expect(
+        ConfigRecovery.getMissingHashes(groupPk),
+        'a failed extend teaches nothing'
+      ).to.be.deep.eq([]);
+
+      expireCode = 200;
+      const next = await poll();
+      expect(next.sentExpire, 'PREMISE: a failed extend starts no cooldown, so N+1 sends it again')
+        .to.be.true;
+      expect(next.backfillFetches, 'but the backfill is still inside its bar').to.be.eq(0);
+      expect(ConfigRecovery.getMissingHashes(groupPk), 'detection came from N+1').to.be.deep.eq([
+        keysHash,
+      ]);
     });
   });
 

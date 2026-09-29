@@ -629,6 +629,69 @@ describe('ConfigRecovery', () => {
     expect(storeRequestsSent().length, 'round 2 re-stores it').to.be.eq(1);
   });
 
+  describe('a clock moved backwards holds no timer shut', () => {
+    // A negative elapsed time counts as lapsed. Read as "still within", a clock moved back a day
+    // would hold the timer for that whole day.
+    const HOUR = 60 * 60 * 1000;
+    const t0 = 1_700_000_000_000;
+
+    it('the per-hash bar: a stored hash is re-stored after the clock moves back', async () => {
+      let now = t0;
+      ConfigRecovery.setNowForTesting(() => now);
+      stubWrappers();
+      detectMissing([H2]);
+      ConfigRecovery.markLocalStateLevelWithSwarm(us);
+      await ConfigRecovery.recoverIfNeeded(us);
+      expect(sendStub.callCount, 'PREMISE: stored and barred').to.be.eq(1);
+
+      now = t0 - 2 * HOUR;
+      detectMissing([H2]);
+      await ConfigRecovery.recoverIfNeeded(us);
+
+      expect(sendStub.callCount, 'the bar did not hold').to.be.eq(2);
+    });
+
+    it('bar pruning: a bar from "the future" is pruned, not kept', async () => {
+      let now = t0;
+      ConfigRecovery.setNowForTesting(() => now);
+      const { activeHashesStub } = stubWrappers();
+      detectMissing([H2]);
+      ConfigRecovery.markLocalStateLevelWithSwarm(us);
+      await ConfigRecovery.recoverIfNeeded(us);
+      expect(ConfigRecovery.barredHashCountForTesting(), 'PREMISE: H1 and H2 barred').to.be.eq(2);
+
+      // Round 2 re-stores nothing: the config no longer holds H1 or H2, so the still-detected H2 is
+      // ruled out by a guard and barred afresh. H1's old bar can only go by being pruned.
+      activeHashesStub.callsFake(async () => []);
+      now = t0 - 2 * HOUR;
+      await ConfigRecovery.recoverIfNeeded(us);
+
+      expect(
+        ConfigRecovery.barredHashCountForTesting(),
+        "H2's fresh bar only: H1's bar from the future was pruned"
+      ).to.be.eq(1);
+    });
+
+    it('the recovery backoff: a failing swarm is retried after the clock moves back', async () => {
+      let now = t0;
+      ConfigRecovery.setNowForTesting(() => now);
+      stubWrappers();
+      sendStub.callsFake(async ({ sortedSubRequests }: any) =>
+        sortedSubRequests.map(() => ({ code: 500, body: {} }))
+      );
+      detectMissing([H2]);
+      ConfigRecovery.markLocalStateLevelWithSwarm(us);
+      await ConfigRecovery.recoverIfNeeded(us);
+      expect(sendStub.callCount, 'PREMISE: attempted and failed').to.be.eq(1);
+
+      now = t0 - 10 * 60 * 1000;
+      detectMissing([H2]);
+      await ConfigRecovery.recoverIfNeeded(us);
+
+      expect(sendStub.callCount, 'the backoff did not hold').to.be.eq(2);
+    });
+  });
+
   it('does nothing when detection reported nothing missing', async () => {
     stubWrappers();
     ConfigRecovery.recordDetection(us, { status: 'conclusive', missingHashes: [] });
