@@ -40,25 +40,26 @@ async function shouldDropIncomingPrivateMessage(
   envelope: BaseDecodedEnvelope,
   content: SignalService.Content
 ) {
-  const isUs = UserUtils.isUsFromCache(envelope.source);
-  // sentAtMoreRecentThanWrapper is going to be true, if the latest contact wrapper we processed was roughly more recent that this message timestamp
+  const isSyncedMessage = isUsFromCache(envelope.source);
+  // the corresponding conversation is syncTarget when this is a synced message only, so we need to rely on it first, then the envelope.source.
+  const syncTargetOrSource = isSyncedMessage
+    ? content.dataMessage?.syncTarget || undefined
+    : envelope.source;
+  // A message from us is a NTS one only when it does not target another conversation.
+  // A message we sent to someone else from another device is synced to us with that conversation as syncTarget, and must be checked against the contacts wrapper instead.
+  const isNoteToSelf =
+    isSyncedMessage && (!syncTargetOrSource || isUsFromCache(syncTargetOrSource));
+  // sentAtMoreRecentThanWrapper is going to be true, if the latest corresponding wrapper we processed was roughly more recent that this message timestamp
   const moreRecentOrNah = await sentAtMoreRecentThanWrapper(
     envelope.sentAtMs,
-    isUs ? 'UserConfig' : 'ContactsConfig'
+    isNoteToSelf ? 'UserConfig' : 'ContactsConfig'
   );
-  const isSyncedMessage = isUsFromCache(envelope.source);
 
   if (moreRecentOrNah === 'wrapper_more_recent') {
     // we need to check if that conversation is already in the wrapper
     try {
-      // let's check if the corresponding conversation is hidden in the contacts wrapper or not.
-      // the corresponding conversation is syncTarget when this is a synced message only, so we need to rely on it first, then the envelope.source.
-      const syncTargetOrSource = isSyncedMessage
-        ? content.dataMessage?.syncTarget || undefined
-        : envelope.source;
-
-      // handle the `us` case first, as we will never find ourselves in the contacts wrapper. The NTS details are in the UserProfile wrapper.
-      if (isUs) {
+      // handle the NTS case first, as we will never find ourselves in the contacts wrapper. The NTS details are in the UserProfile wrapper.
+      if (isNoteToSelf) {
         const us = ConvoHub.use().get(envelope.source);
         const ourPriority = us?.getPriority() || CONVERSATION_PRIORITIES.default;
         if (us && ourPriority <= CONVERSATION_PRIORITIES.hidden) {
