@@ -36,7 +36,7 @@ import { isUnknownTypeContent } from '../session/unsupported_messages/detection'
 import { UnsupportedMessages } from '../session/unsupported_messages/UnsupportedMessages';
 import { UnsupportedMessageData } from '../data/unsupportedMessage/unsupportedMessage';
 
-async function shouldDropIncomingPrivateMessage(
+export async function shouldDropIncomingPrivateMessage(
   envelope: BaseDecodedEnvelope,
   content: SignalService.Content
 ) {
