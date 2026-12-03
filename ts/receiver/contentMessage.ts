@@ -1,7 +1,7 @@
 import { compact, flatten, isEmpty, isFinite } from 'lodash';
 
 import { handleSwarmDataMessage } from './dataMessage';
-import { type BaseDecodedEnvelope, type SwarmDecodedEnvelope } from './types';
+import { type BaseDecodedEnvelope, SwarmDecodedEnvelope } from './types';
 
 import { SignalService } from '../protobuf';
 import { PubKey } from '../session/types';
@@ -32,30 +32,34 @@ import { shouldProcessContentMessage } from './common';
 import { longOrNumberToNumber } from '../types/long/longOrNumberToNumber';
 import { buildPrivateProfileChangeFromMsgRequestResponse } from '../models/profile';
 import { deleteOrMarkAsDeletedMessages } from '../interactions/conversations/deleteOrMarkAsDeletedMessages';
+import { isUnknownTypeContent } from '../session/unsupported_messages/detection';
+import { UnsupportedMessages } from '../session/unsupported_messages/UnsupportedMessages';
+import { UnsupportedMessageData } from '../data/unsupportedMessage/unsupportedMessage';
 
-async function shouldDropIncomingPrivateMessage(
+export async function shouldDropIncomingPrivateMessage(
   envelope: BaseDecodedEnvelope,
   content: SignalService.Content
 ) {
-  const isUs = UserUtils.isUsFromCache(envelope.source);
-  // sentAtMoreRecentThanWrapper is going to be true, if the latest contact wrapper we processed was roughly more recent that this message timestamp
+  const isSyncedMessage = isUsFromCache(envelope.source);
+  // the corresponding conversation is syncTarget when this is a synced message only, so we need to rely on it first, then the envelope.source.
+  const syncTargetOrSource = isSyncedMessage
+    ? content.dataMessage?.syncTarget || undefined
+    : envelope.source;
+  // A message from us is a NTS one only when it does not target another conversation.
+  // A message we sent to someone else from another device is synced to us with that conversation as syncTarget, and must be checked against the contacts wrapper instead.
+  const isNoteToSelf =
+    isSyncedMessage && (!syncTargetOrSource || isUsFromCache(syncTargetOrSource));
+  // sentAtMoreRecentThanWrapper is going to be true, if the latest corresponding wrapper we processed was roughly more recent that this message timestamp
   const moreRecentOrNah = await sentAtMoreRecentThanWrapper(
     envelope.sentAtMs,
-    isUs ? 'UserConfig' : 'ContactsConfig'
+    isNoteToSelf ? 'UserConfig' : 'ContactsConfig'
   );
-  const isSyncedMessage = isUsFromCache(envelope.source);
 
   if (moreRecentOrNah === 'wrapper_more_recent') {
     // we need to check if that conversation is already in the wrapper
     try {
-      // let's check if the corresponding conversation is hidden in the contacts wrapper or not.
-      // the corresponding conversation is syncTarget when this is a synced message only, so we need to rely on it first, then the envelope.source.
-      const syncTargetOrSource = isSyncedMessage
-        ? content.dataMessage?.syncTarget || undefined
-        : envelope.source;
-
-      // handle the `us` case first, as we will never find ourselves in the contacts wrapper. The NTS details are in the UserProfile wrapper.
-      if (isUs) {
+      // handle the NTS case first, as we will never find ourselves in the contacts wrapper. The NTS details are in the UserProfile wrapper.
+      if (isNoteToSelf) {
         const us = ConvoHub.use().get(envelope.source);
         const ourPriority = us?.getPriority() || CONVERSATION_PRIORITIES.default;
         if (us && ourPriority <= CONVERSATION_PRIORITIES.hidden) {
@@ -246,6 +250,18 @@ export async function innerHandleSwarmContentMessage({
       if (await shouldDropIncomingPrivateMessage(decodedEnvelope, content)) {
         return;
       }
+    }
+
+    // Only 1o1 and group swarm messages carry a swarm origin: communities and the community inbox are
+    // open to anyone, so a placeholder there would invite spam more than it informs.
+    if (
+      decodedEnvelope instanceof SwarmDecodedEnvelope &&
+      decodedEnvelope.swarmOrigin &&
+      isUnknownTypeContent(content, decodedEnvelope.contentDecrypted)
+    ) {
+      // checked before the conversations below are fetched, as those calls create them
+      await UnsupportedMessages.handleUnknownTypeMessage(decodedEnvelope, content);
+      return;
     }
 
     /**
@@ -468,6 +484,19 @@ async function handleUnsendMessage(
     window?.log?.error('handleUnsendMessage: Invalid timestamp -- dropping message');
 
     return;
+  }
+  // A retained message without a placeholder has nothing below to find it by, and would otherwise be
+  // replayed after an update, restoring a message its sender deleted.
+  try {
+    await UnsupportedMessageData.removeUnsupportedMessagesBySenderAndSentTimestamp(
+      messageAuthor,
+      longOrNumberToNumber(timestamp)
+    );
+  } catch (e) {
+    window.log.warn(
+      'handleUnsendMessage: failed to remove retained unsupported messages',
+      e.message
+    );
   }
   const messageToDelete = (
     await Data.getMessagesBySenderAndSentAt([
