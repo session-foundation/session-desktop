@@ -1,7 +1,12 @@
 import chai from 'chai';
 import { beforeEach, describe } from 'mocha';
 import Sinon from 'sinon';
-import { GroupPubkeyType, PubkeyType } from 'libsession_util_nodejs';
+import {
+  GroupPubkeyType,
+  MetaGroupWrapperNode,
+  PubkeyType,
+  UserGroupsWrapperNode,
+} from 'libsession_util_nodejs';
 
 import { ConfigRecovery } from '../../../../session/apis/snode_api/configRecovery';
 import {
@@ -27,6 +32,9 @@ import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
 import { SwarmPollingGroupConfig } from '../../../../session/apis/snode_api/swarm_polling_config/SwarmPollingGroupConfig';
 import * as libsessionWorker from '../../../../webworker/workers/browser/libsession_worker_interface';
 import { GroupSync } from '../../../../session/utils/job_runners/jobs/GroupSyncJob';
+import { HexString } from '../../../../node/hexStrings';
+import { toFixedUint8ArrayOfLength } from '../../../../types/sqlSharedTypes';
+import { fromArrayBufferToBase64 } from '../../../../session/utils/String';
 
 const { expect } = chai;
 
@@ -1106,6 +1114,70 @@ describe('ConfigRecovery (groups)', () => {
 
       expect(verdict, 'one message was dropped, so the swarm holds config we never read').to.be
         .false;
+    });
+
+    it('a full rekey and a supplemental that gives this device no key: both taken in, level', async () => {
+      // Built and merged by the real libSession wrapper, not stubbed: an admin rekeys, then issues a
+      // supplemental to another member. A second admin device merges both. The supplemental carries
+      // no key for it, so a count of messages that "did something" would come up one short; the
+      // library counts every keys message it is handed, and the verdict must agree.
+      const adminKeys = await TestUtils.generateUserKeyPairs();
+      const created = new UserGroupsWrapperNode(
+        adminKeys.ed25519KeyPair.privateKey,
+        null
+      ).createGroup();
+      const adminWrapper = () =>
+        new MetaGroupWrapperNode({
+          groupEd25519Pubkey: toFixedUint8ArrayOfLength(
+            HexString.fromHexString(created.pubkeyHex.slice(2)),
+            32
+          ).buffer,
+          groupEd25519Secretkey: created.secretKey,
+          metaDumped: null,
+          userEd25519Secretkey: toFixedUint8ArrayOfLength(adminKeys.ed25519KeyPair.privateKey, 64)
+            .buffer,
+        });
+      const author = adminWrapper();
+      author.keyRekey();
+      const rekey = author.push().groupKeys?.data;
+      // the new key is pending until the author loads its own rekey back, as after a real push
+      author.loadKeyMessage('rekeyhash', rekey!, 1_700_000_000_000);
+      // the native class has it; the wrapper's declaration of the class leaves it out
+      const supplemental = (
+        author as unknown as { generateSupplementKeys: (members: Array<PubkeyType>) => Uint8Array }
+      ).generateSupplementKeys([TestUtils.generateFakePubKeyStr()]);
+      expect(rekey?.length, 'PREMISE: the library produced a full rekey').to.be.greaterThan(0);
+      expect(supplemental.length, 'PREMISE: and a supplemental').to.be.greaterThan(0);
+
+      const merger = adminWrapper();
+      let realCount: number | undefined;
+      const worker = stubMergeTookIn(0);
+      worker.callsFake(async ([, fn, args]: any) => {
+        if (fn === 'metaMerge') {
+          realCount = merger.metaMerge(args);
+          return realCount;
+        }
+        return {
+          infoGet: { isDestroyed: false },
+          memberGetAllPendingRemovals: [],
+          memberGetAll: [],
+        }[fn as string];
+      });
+      const keys = (hash: string, data: Uint8Array) => ({
+        hash,
+        data: fromArrayBufferToBase64(data),
+        storedAt: 1_700_000_000_000,
+        expiration: 2e12,
+        namespace: SnodeNamespaces.ClosedGroupKeys,
+      });
+
+      const verdict = await SwarmPollingGroupConfig.handleGroupSharedConfigMessages(
+        [keys('rekeyhash', rekey!), keys('supplementhash', supplemental)],
+        groupPk
+      );
+
+      expect(realCount, 'PREMISE: the real merge ran and counted both').to.be.eq(2);
+      expect(verdict, 'a supplemental that gave no key was still taken in').to.be.true;
     });
   });
   it('expiredFlagAfterGroupPoll: the whole table', () => {
