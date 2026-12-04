@@ -583,6 +583,62 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
         .flatMap((r: any) => r.messageHashes);
     }
 
+    it('a poll that fetched the config superseding a missing hash does not put that hash back', async () => {
+      // Another device pushed a new contacts config and deleted the old message. This poll asks the
+      // swarm to extend the old hash, hears it is gone, and fetches the new message in the same
+      // response. The merge runs before recovery inspects, so the old hash is no longer active.
+      retrieveStub.restore();
+      const newHash = 'newcontactshash';
+      let merged = false;
+      const mergeStub = Sinon.stub(ContactsWrapperActions, 'merge').callsFake(async () => {
+        merged = true;
+        return [newHash];
+      });
+      const activeHashes = UserGenericWrapperActions.activeHashes as unknown as Sinon.SinonStub;
+      activeHashes.callsFake(async (variant: string) =>
+        variant === 'ContactsConfig' ? [merged ? newHash : missingHash] : []
+      );
+      const batch = Sinon.stub(BatchRequests, 'doUnsignedSnodeBatchRequestNoRetries').callsFake(
+        async ({ unsignedSubRequests }: any) =>
+          unsignedSubRequests.map((r: any) => {
+            if (r.method === 'expire') {
+              return {
+                code: 200,
+                body: {
+                  swarm: {
+                    snodeA: { expiry: 1, signature: 'sig', updated: [], unchanged: {} },
+                  },
+                },
+              };
+            }
+            const messages =
+              r.namespace === SnodeNamespaces.UserContacts
+                ? [{ hash: newHash, data: 'AQID', timestamp: 1, expiration: Date.now() + 60_000 }]
+                : [];
+            return { code: 200, body: { messages, more: false, t: 1 } };
+          }) as any
+      );
+      const recordDetection = Sinon.spy(ConfigRecovery, 'recordDetection');
+
+      await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+      await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+      expect(expireAskedAbout(batch), 'PREMISE: the poll asked about the old hash').to.include(
+        missingHash
+      );
+      expect(
+        recordDetection.calledWithMatch(ourNumber, {
+          status: 'conclusive',
+          missingHashes: [missingHash],
+        }),
+        'PREMISE: and heard it was gone'
+      ).to.be.true;
+      expect(mergeStub.called, 'PREMISE: the new message was merged').to.be.true;
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'PREMISE: and was level').to.be
+        .true;
+      expect(sendStub.called, 'the superseded message is not put back').to.be.false;
+    });
+
     it('a hash the swarm no longer holds is detected and re-stored', async () => {
       const batch = stubNetwork({ swarmHolds: false });
 
