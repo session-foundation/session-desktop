@@ -1,0 +1,886 @@
+import chai from 'chai';
+import { describe } from 'mocha';
+import Sinon from 'sinon';
+import { GroupPubkeyType, PubkeyType } from 'libsession_util_nodejs';
+
+import { ConversationTypeEnum } from '../../../../models/types';
+import { Convo } from '../../../../models/conversation';
+import { getSwarmPollingInstance } from '../../../../session/apis/snode_api';
+import { SnodeAPIRetrieve } from '../../../../session/apis/snode_api/retrieveRequest';
+import { SnodePool } from '../../../../session/apis/snode_api/snodePool';
+import { SwarmPollingUserConfig } from '../../../../session/apis/snode_api/swarm_polling_config/SwarmPollingUserConfig';
+import { SwarmPolling } from '../../../../session/apis/snode_api/swarmPolling';
+import { ConfigRecovery } from '../../../../session/apis/snode_api/configRecovery';
+import { ConvoHub } from '../../../../session/conversations';
+import { UserUtils } from '../../../../session/utils';
+import { UserSync } from '../../../../session/utils/job_runners/jobs/UserSyncJob';
+import { LibSessionUtil } from '../../../../session/utils/libsession/libsession_utils';
+import { MessageSender } from '../../../../session/sending/MessageSender';
+import {
+  ContactsWrapperActions,
+  UserGenericWrapperActions,
+} from '../../../../webworker/workers/browser/libsession_worker_interface';
+import { SnodeNamespaces } from '../../../../session/apis/snode_api/namespaces';
+import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
+import { ConfigTtlExtensionThrottle } from '../../../../session/apis/snode_api/configTtlExtensionThrottle';
+import { Data } from '../../../../data/data';
+import { sleepFor } from '../../../../session/utils/Promise';
+import { ConfigRecoveryForceRekey } from '../../../../session/apis/snode_api/configRecoveryForceRekey';
+import { GroupSync } from '../../../../session/utils/job_runners/jobs/GroupSyncJob';
+import * as libsessionWorker from '../../../../webworker/workers/browser/libsession_worker_interface';
+import { TestUtils } from '../../../test-utils';
+import { generateFakeSnodes, stubData } from '../../../test-utils/utils';
+import { ReduxOnionSelectors } from '../../../../state/selectors/onions';
+
+const { expect } = chai;
+
+/**
+ * Recovery after an empty poll, which has to be tested through the POLLING PATH rather than
+ * through ConfigRecovery directly.
+ *
+ * A device whose config has expired gets nothing back when it polls, because there is nothing left
+ * on the swarm to return. So the level-with-swarm rule must not demand a *merge*: read as "a
+ * successful poll AND merge" it can never be satisfied by exactly those devices, and it fails
+ * silently — detection runs, the guard declines, no error and no failing test.
+ *
+ * A unit test against ConfigRecovery cannot catch that, because supplying the precondition in
+ * setup is what hides it. So this one drives `pollOnceForKey` with an empty swarm and asserts the
+ * re-store actually goes out. Asserting that recovery is skipped here is a FAIL, not a pass.
+ */
+/**
+ * What the real retrieve returns from a swarm holding nothing for us: exactly one result per
+ * namespace asked about, in the order asked, each a 200 with no messages. It never returns fewer
+ * results than namespaces; it throws instead.
+ */
+async function emptySwarm(
+  _node: unknown,
+  _pubkey: unknown,
+  namespacesAndLastHashes: Array<{ namespace: SnodeNamespaces }>
+) {
+  return namespacesAndLastHashes.map(({ namespace }) => ({
+    code: 200,
+    namespace,
+    messages: { messages: [], more: false, t: 1 },
+  })) as any;
+}
+
+/**
+ * The same, with some namespaces answering differently. Every namespace asked about still gets
+ * exactly one result.
+ */
+function swarmAnswering(
+  overrides: Partial<Record<SnodeNamespaces, { code?: number; messages?: Array<unknown> }>>
+) {
+  return async (...args: Parameters<typeof emptySwarm>) =>
+    (await emptySwarm(...args)).map((r: any) => {
+      const override = overrides[r.namespace as SnodeNamespaces];
+      return override
+        ? {
+            ...r,
+            code: override.code ?? r.code,
+            messages: { ...r.messages, messages: override.messages ?? [] },
+          }
+        : r;
+    });
+}
+
+describe('SwarmPolling: config recovery on an empty poll', () => {
+  const ourPubkey = TestUtils.generateFakePubKey();
+  const ourNumber = ourPubkey.key as PubkeyType;
+  const missingHash = 'expiredhash1';
+
+  let swarmPolling: SwarmPolling;
+  let sendStub: Sinon.SinonStub;
+  let retrieveStub: Sinon.SinonStub;
+
+  beforeEach(async () => {
+    // Note: these come first because they create `global.window` if it is missing, and
+    // ConvoHub.reset() reads it. Other swarm-polling suites get away with the opposite order only
+    // because an earlier test file happened to create it.
+    TestUtils.stubWindowFeatureFlags();
+    TestUtils.stubWindowLog();
+    // keyed by swarm, and every test here polls the same one
+    ConfigTtlExtensionThrottle.resetForTesting();
+    ConvoHub.use().reset();
+    ConfigRecovery.resetForTesting();
+    Sinon.stub(UserSync, 'queueNewJobIfNeeded').resolves();
+    Sinon.stub(UserUtils, 'getOurPubKeyStrFromCache').returns(ourNumber);
+    Sinon.stub(UserUtils, 'isUsFromCache').callsFake(pk => pk === ourNumber);
+    // a poll that gets past the early return goes on to decrypt, which needs our keypair
+    Sinon.stub(UserUtils, 'getUserED25519KeyPairBytes').resolves({
+      pubKeyBytes: new Uint8Array(32),
+      privKeyBytes: new Uint8Array(64),
+    });
+
+    stubData('getAllConversations').resolves([]);
+    TestUtils.stubData('getItemById');
+    stubData('saveConversation').resolves();
+    stubData('getSwarmNodesForPubkey').resolves();
+    stubData('getLastHashBySnode').resolves();
+    // needed as soon as a poll actually returns a message: pollNodeForKey records its last hash,
+    // and an unstubbed failure there makes pollNodeForKey return null — which would make the
+    // negative tests below pass for entirely the wrong reason.
+    stubData('updateLastHash').resolves();
+    stubData('createOrUpdateItem').resolves();
+    Sinon.stub(Convo, 'commitConversationAndRefreshWrapper').resolves();
+
+    TestUtils.stubLibSessionWorker(undefined);
+    // needed once a poll gets past the early-return branch: pollOnceForKey then reaches
+    // shouldLeaveNotPolledGroup, which reads the user-groups wrapper.
+    TestUtils.stubUserGroupWrapper('getAllGroups', []);
+    TestUtils.stubUserGroupWrapper('getAllLegacyGroups', []);
+    Sinon.stub(SnodePool, 'getSwarmFor').resolves(generateFakeSnodes(5));
+    Sinon.stub(ReduxOnionSelectors, 'isOnlineOutsideRedux').returns(true);
+    TestUtils.stubWindow('inboxStore', undefined);
+    TestUtils.stubWindow('isOnline', true);
+
+    // the swarm has nothing for us — this is what an expired-config device sees on every poll
+    retrieveStub = Sinon.stub(SnodeAPIRetrieve, 'retrieveNextMessagesNoRetries').callsFake(
+      emptySwarm
+    );
+
+    // a clean local config that still believes it owns the hash the swarm has lost
+    Sinon.stub(UserGenericWrapperActions, 'needsPush').resolves(false);
+    Sinon.stub(UserGenericWrapperActions, 'activeHashes').callsFake(async variant =>
+      variant === 'ContactsConfig' ? [missingHash] : []
+    );
+    Sinon.stub(UserGenericWrapperActions, 'push').resolves({
+      data: [new Uint8Array([1, 2, 3])],
+      seqno: 7,
+      hashes: [],
+      namespace: SnodeNamespaces.UserContacts,
+    });
+    Sinon.stub(LibSessionUtil, 'saveDumpsToDb').resolves();
+
+    sendStub = Sinon.stub(MessageSender, 'sendEncryptedDataToSnode').callsFake(
+      async ({ sortedSubRequests }: any) =>
+        sortedSubRequests.map(() => ({ code: 200, body: { hash: 'newhash' } })) as any
+    );
+
+    const convoController = ConvoHub.use();
+    await convoController.load();
+    ConvoHub.use().getOrCreate(ourPubkey.key, ConversationTypeEnum.PRIVATE);
+
+    swarmPolling = getSwarmPollingInstance();
+    swarmPolling.resetSwarmPolling();
+  });
+
+  afterEach(() => {
+    ConvoHub.use().reset();
+    ConfigRecovery.resetForTesting();
+    Sinon.restore();
+  });
+
+  it('re-stores after a successful poll that returned NO config messages', async () => {
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(
+      ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
+      'an empty poll leaves us level with the swarm — there is nothing unmerged out there'
+    ).to.be.true;
+    expect(
+      sendStub.called,
+      'recovery MUST run here; asserting it is skipped would encode the bug this test exists for'
+    ).to.be.true;
+  });
+
+  it('an all-snodes-failed poll does NOT satisfy the guard, despite looking identical', async () => {
+    // The trap: a failed poll and an empty swarm both arrive as an empty result set, so keying off
+    // emptiness would treat "we couldn't reach anyone" as "there is nothing out there" and re-store
+    // against a swarm we never actually read.
+    retrieveStub.rejects(new Error('every snode timed out'));
+
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(retrieveStub.called, 'the poll must actually have been attempted').to.be.true;
+    expect(
+      ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
+      'no snode answered, so we know nothing about the swarm'
+    ).to.be.false;
+    expect(sendStub.called, 'a failed poll must not license a re-store').to.be.false;
+  });
+
+  it('one config namespace failing does NOT satisfy the guard, even though others answered', async () => {
+    // A half-fix that checks "some namespace answered" passes the empty-poll and all-snodes-failed
+    // tests and fails only here. With one config namespace erroring we do not know the swarm state
+    // for the configs in it, so there is nothing level to act on.
+    retrieveStub.callsFake(swarmAnswering({ [SnodeNamespaces.UserContacts]: { code: 500 } }));
+
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(retrieveStub.called, 'the poll must actually have been attempted').to.be.true;
+    expect(
+      ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
+      'a partial answer is not a full one'
+    ).to.be.false;
+    expect(sendStub.called, 'must not re-store on incomplete knowledge of the swarm').to.be.false;
+  });
+
+  it('a swallowed MERGE failure does NOT satisfy the guard, though the fetch succeeded', async () => {
+    // The merge deliberately swallows and only logs, so its failure is neither a value nor an
+    // exception. If the marker is reached anyway we assert "level with the swarm" over a config we
+    // just failed to take in — and on Desktop that pairs with recovery to re-store stale state.
+    retrieveStub.callsFake(
+      swarmAnswering({
+        [SnodeNamespaces.UserContacts]: {
+          messages: [{ hash: 'h1', expiration: 1, data: 'x', timestamp: 1 }],
+        },
+      })
+    );
+    const mergeHandler = Sinon.stub(
+      SwarmPollingUserConfig,
+      'handleUserSharedConfigMessages'
+    ).resolves(false);
+
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    // Proves the path reached the decision rather than dying earlier. Without this the assertion
+    // below passes over a dead harness, because a poll that never ran also leaves us "not level" —
+    // confirmed by deleting a setup stub and watching this test stay green.
+    expect(mergeHandler.callCount, 'the merge must actually have been reached').to.be.eq(1);
+    expect(
+      ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
+      'a fetch we could not merge leaves us behind the swarm, not level with it'
+    ).to.be.false;
+    expect(sendStub.called, 'must not re-store over a config we failed to merge').to.be.false;
+  });
+
+  it('the same path DOES recover when the merge succeeds', async () => {
+    // Without this, the swallowed-merge test cannot tell "the guard worked" from "nothing ran" — a
+    // negative test cannot validate its own harness.
+    retrieveStub.callsFake(
+      swarmAnswering({
+        [SnodeNamespaces.UserContacts]: {
+          messages: [{ hash: 'h1', expiration: 1, data: 'x', timestamp: 1 }],
+        },
+      })
+    );
+    Sinon.stub(SwarmPollingUserConfig, 'handleUserSharedConfigMessages').resolves(true);
+
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber)).to.be.true;
+    expect(sendStub.called, 'proves the swallowed-merge path actually runs').to.be.true;
+  });
+
+  it('a merge that took in 1 of 2 does NOT satisfy the guard, despite reporting success', async () => {
+    // libSession skips what it cannot merge and carries on — correct, and it means a partial merge
+    // raises no error. The only way to see it is to compare what came back against what went in.
+    const twoMessages = [
+      { hash: 'h1', expiration: 1, data: 'a', timestamp: 1, storedAt: 1 },
+      { hash: 'h2', expiration: 1, data: 'b', timestamp: 2, storedAt: 2 },
+    ];
+    retrieveStub.callsFake(
+      swarmAnswering({ [SnodeNamespaces.UserContacts]: { messages: twoMessages } })
+    );
+
+    // exactly one of the two merges. Asserting "fewer than 2" would also pass if BOTH failed,
+    // which is a different case and not the one this test is about.
+    const mergeStub = Sinon.stub(ContactsWrapperActions, 'merge').resolves(['h1']);
+
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(mergeStub.callCount, 'the merge must actually have been reached').to.be.eq(1);
+    expect(
+      mergeStub.firstCall.args[0].length,
+      'the fixture must really be the partial case: 2 handed in'
+    ).to.be.eq(2);
+    expect(
+      ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
+      '1 of 2 merged is not "we took in what we fetched"'
+    ).to.be.false;
+    expect(sendStub.called, 'must not re-store having only partly caught up').to.be.false;
+  });
+
+  it('merging BOTH does satisfy the guard', async () => {
+    const twoMessages = [
+      { hash: 'h1', expiration: 1, data: 'a', timestamp: 1, storedAt: 1 },
+      { hash: 'h2', expiration: 1, data: 'b', timestamp: 2, storedAt: 2 },
+    ];
+    retrieveStub.callsFake(
+      swarmAnswering({ [SnodeNamespaces.UserContacts]: { messages: twoMessages } })
+    );
+
+    Sinon.stub(ContactsWrapperActions, 'merge').resolves(['h1', 'h2']);
+
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber)).to.be.true;
+    expect(sendStub.called, 'proves the partial case above is a real distinction').to.be.true;
+  });
+
+  it('a failed merge withdraws the swarm for the SESSION, not just for that poll', async () => {
+    // The defeat this guards: lastHash advances when a message is FETCHED, before the merge is
+    // attempted. So the message we failed to merge is never offered again, and poll N+1 comes back
+    // empty — indistinguishable from a healthy empty swarm. Without a sticky verdict, the correct
+    // refusal on poll N is undone by a poll that looks perfectly clean.
+    retrieveStub.callsFake(
+      swarmAnswering({
+        [SnodeNamespaces.UserContacts]: {
+          messages: [{ hash: 'h1', expiration: 1, data: 'x', timestamp: 1 }],
+        },
+      })
+    );
+    const mergeHandler = Sinon.stub(
+      SwarmPollingUserConfig,
+      'handleUserSharedConfigMessages'
+    ).resolves(false);
+
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+    // Every other assertion in this test is satisfied by "nothing happened", so without this the
+    // whole test is a false green under any death that stops the poll early — found by reading
+    // the SURVIVORS of a harness-death run rather than its failures.
+    expect(mergeHandler.callCount, 'poll N must actually have reached the merge').to.be.eq(1);
+    expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'poll N refuses').to.be.false;
+
+    // poll N+1: the unmergeable message is behind the cursor, so the swarm has nothing for us and
+    // there is now no error, no log and no state anywhere recording that anything was missed.
+    retrieveStub.callsFake(emptySwarm);
+    mergeHandler.resolves(true);
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(
+      ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
+      'a clean-looking later poll MUST NOT undo the earlier refusal'
+    ).to.be.false;
+    expect(sendStub.called, 'recovery stays withdrawn until the process restarts').to.be.false;
+  });
+
+  it('a failed FETCH does NOT stick — a later clean poll restores level', async () => {
+    // Read as a pair with the failed-merge test, which pulls the opposite way. An incomplete MERGE
+    // is permanently disqualifying because the cursor moved past what we could not take in; a
+    // failed FETCH loses nothing, so withdrawing the swarm for the session over a network blip
+    // would be wrong.
+    // Without this test, "simplifying" the narrow scoping into an unconditional sticky passes
+    // everything else in the suite.
+    retrieveStub.rejects(new Error('every snode timed out'));
+
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+    expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'poll N failed').to.be.false;
+
+    // the swarm comes back; nothing was lost, so this must recover
+    retrieveStub.callsFake(emptySwarm);
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(
+      ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
+      'a transient fetch failure must not withdraw the swarm for the session'
+    ).to.be.true;
+    expect(sendStub.called, 'and recovery proceeds once we can see the swarm again').to.be.true;
+  });
+
+  it('a recovery that THROWS must not fail the poll it rides on', async () => {
+    // Recovery is a best-effort repair riding on the poll. If a throw escapes into pollOnceForKey it
+    // fails the whole poll — no messages processed, no configs merged — and it recurs every poll,
+    // because the condition that threw does not clear. That would make the repair destroy the
+    // mechanism it depends on. libSession's push() throws for a config with no encryption keys; on
+    // Desktop push() runs in the restore, so that is where this one throws.
+    //
+    // Observable here: the poll completes, its configs merge, its other messages reach decryption,
+    // and no recovery backoff is consumed. The poller keeps no failure count to check.
+    retrieveStub.callsFake(
+      swarmAnswering({
+        [SnodeNamespaces.UserContacts]: {
+          messages: [{ hash: 'h1', expiration: 1, data: 'x', timestamp: 1 }],
+        },
+        [SnodeNamespaces.Default]: {
+          messages: [{ hash: 'dm1', expiration: 1, data: 'AQID', timestamp: 1 }],
+        },
+      })
+    );
+    stubData('getSeenMessagesByHashList').resolves([]);
+    const decryptStub = Sinon.stub(
+      libsessionWorker.MultiEncryptWrapperActions,
+      'decryptFor1o1'
+    ).resolves([]);
+    const mergeHandler = Sinon.stub(
+      SwarmPollingUserConfig,
+      'handleUserSharedConfigMessages'
+    ).resolves(true);
+
+    (UserGenericWrapperActions.push as Sinon.SinonStub).rejects(
+      new Error('Cannot push data without an encryption key!')
+    );
+
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    // the load-bearing half: the poll itself must complete
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(
+      mergeHandler.callCount,
+      'the poll did its real work — configs were still merged'
+    ).to.be.eq(1);
+    expect(
+      ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
+      'and the poll completed far enough to reach the level-with-swarm marker'
+    ).to.be.true;
+    expect(
+      decryptStub.getCalls().some(c => c.args[0].some(m => m.messageHash === 'dm1')),
+      "and the poll's other message still reached decryption"
+    ).to.be.true;
+
+    // and the recovery half: nothing barred, nothing consumed, still retryable
+    (UserGenericWrapperActions.push as Sinon.SinonStub).resolves({
+      data: [new Uint8Array([1, 2, 3])],
+      seqno: 7,
+      hashes: [],
+      namespace: SnodeNamespaces.UserContacts,
+    });
+    retrieveStub.callsFake(emptySwarm);
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(
+      sendStub.called,
+      'a thrown recovery consumed no backoff and barred nothing — the hash is still ours to fix'
+    ).to.be.true;
+  });
+
+  it('a poll that DISCARDED its fetch because our hashes were reset mid-fetch is not level', async () => {
+    // pollNodeForKey's own discard path: the cursor is reset while the fetch is in flight, so the
+    // poll drops what it fetched and returns nothing. That arrives as an empty result set from a
+    // snode that did answer, and we have not merged whatever the swarm holds.
+    let reset = false;
+    (Data.getLastHashBySnode as unknown as Sinon.SinonStub).callsFake(async () =>
+      reset ? undefined : 'seenhash'
+    );
+    stubData('clearLastHashesForConvoId').resolves();
+    retrieveStub.callsFake(async (...args: Parameters<typeof emptySwarm>) => {
+      // both polled snodes read their cursors before either fetch returns, as on the network
+      await sleepFor(5);
+      if (!reset) {
+        reset = true;
+        await swarmPolling.resetLastHashesForConversation(ourNumber);
+      }
+      return emptySwarm(...args);
+    });
+    ConfigRecovery.recordDetection(ourNumber, {
+      status: 'conclusive',
+      missingHashes: [missingHash],
+    });
+
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(retrieveStub.callCount, 'PREMISE: both fetches ran').to.be.eq(2);
+    expect(reset, 'PREMISE: and the reset landed during them').to.be.true;
+    expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber)).to.be.false;
+    expect(sendStub.called, 'nothing re-stored over a fetch we threw away').to.be.false;
+  });
+
+  describe('detection through the real retrieve', () => {
+    // Nothing is fed to the detection store by hand here. The retrieve, the expire sub-request it
+    // appends for the hashes we hold, and the reading of its response are production code; only
+    // the network call is stubbed. Its answer is one entry per sub-request, a retrieve body per
+    // namespace and, for the expire, the recursive `swarm` dict: per member, the `updated` hashes
+    // and an `unchanged` map, present whenever `extend` was set.
+    function stubNetwork({ swarmHolds }: { swarmHolds: boolean }) {
+      retrieveStub.restore();
+      return Sinon.stub(BatchRequests, 'doUnsignedSnodeBatchRequestNoRetries').callsFake(
+        async ({ unsignedSubRequests }: any) =>
+          unsignedSubRequests.map((r: any) =>
+            r.method === 'expire'
+              ? {
+                  code: 200,
+                  body: {
+                    swarm: {
+                      snodeA: {
+                        expiry: 1,
+                        signature: 'sig',
+                        updated: [],
+                        unchanged: swarmHolds ? { [missingHash]: 2 } : {},
+                      },
+                    },
+                  },
+                }
+              : { code: 200, body: { messages: [], more: false, t: 1 } }
+          ) as any
+      );
+    }
+
+    function expireAskedAbout(batch: Sinon.SinonStub) {
+      return batch
+        .getCalls()
+        .flatMap(c => c.args[0].unsignedSubRequests)
+        .filter((r: any) => r.method === 'expire')
+        .flatMap((r: any) => r.messageHashes);
+    }
+
+    it('a hash the swarm no longer holds is detected and re-stored', async () => {
+      const batch = stubNetwork({ swarmHolds: false });
+
+      await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+      await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+      expect(expireAskedAbout(batch), 'PREMISE: the poll asked about the hash we hold').to.include(
+        missingHash
+      );
+      expect(sendStub.called, 'the swarm lost it, so it goes back').to.be.true;
+    });
+
+    it('the same poll with the swarm still holding it re-stores nothing', async () => {
+      const batch = stubNetwork({ swarmHolds: true });
+
+      await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+      await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+      expect(expireAskedAbout(batch), 'PREMISE: the poll asked about the hash we hold').to.include(
+        missingHash
+      );
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'PREMISE: and was level').to.be
+        .true;
+      expect(sendStub.called).to.be.false;
+    });
+
+    it('a poll inside the extension cooldown sends no expire and records nothing', async () => {
+      // A throttled poll asks the swarm nothing about our hashes, so it has learned nothing: the
+      // silence must not read as "none of them unchanged", which is every hash gone.
+      ConfigTtlExtensionThrottle.recordSuccessfulExtension(ourNumber);
+      const batch = stubNetwork({ swarmHolds: false });
+      const recordDetection = Sinon.spy(ConfigRecovery, 'recordDetection');
+      const recordHeld = Sinon.spy(ConfigRecovery, 'recordHeld');
+
+      await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+      await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+      expect(batch.called, 'PREMISE: the poll went out').to.be.true;
+      expect(expireAskedAbout(batch), 'no expire inside the cooldown').to.be.deep.eq([]);
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'PREMISE: and was level').to.be
+        .true;
+      expect(recordDetection.called, 'nothing recorded as missing').to.be.false;
+      expect(recordHeld.called, 'nor as held').to.be.false;
+      expect(ConfigRecovery.getMissingHashes(ourNumber)).to.be.deep.eq([]);
+      expect(sendStub.called, 'so nothing is re-stored').to.be.false;
+    });
+  });
+
+  describe('the expired banner across polls, for a group whose keys are all gone', () => {
+    // A member device that still has lastHashes for the group's config namespaces, while the
+    // swarm has lost every keys message and this device holds no bytes for any of them.
+    // Everything below the network call is production code: the poll, the expire sub-request and
+    // its reading, the empty-fetch check, recovery.
+    const keysHash = 'groupkeyshash1';
+    let groupPk: GroupPubkeyType;
+    /** whether the expire response reports the keys hash held by the one member that answers */
+    let swarmHoldsKeys: boolean;
+
+    beforeEach(() => {
+      groupPk = TestUtils.generateFakeClosedGroupV2PkStr();
+      swarmHoldsKeys = false;
+      const group = { pubkeyHex: groupPk, secretKey: null, authData: new Uint8Array(100) };
+      const answers: Record<string, unknown> = {
+        activeHashes: [keysHash],
+        activeHashesByConfig: { groupInfo: [], groupMember: [], groupKeys: [keysHash] },
+        activeKeyMessages: {},
+        needsPush: false,
+        metaMerge: 0,
+        infoGet: { isDestroyed: false },
+        memberGetAllPendingRemovals: [],
+        memberGet: null,
+        keysAdmin: false,
+        memberGetAll: [],
+        keyGetAll: [],
+        getGroup: group,
+      };
+      (libsessionWorker.callLibSessionWorker as unknown as Sinon.SinonStub).callsFake(
+        async ([, fn]: any) => answers[fn]
+      );
+      (
+        libsessionWorker.UserGroupsWrapperActions.getAllGroups as unknown as Sinon.SinonStub
+      ).resolves([group]);
+      Sinon.stub(SnodePool, 'getFreshSwarmFor').resolves(generateFakeSnodes(5));
+      (Data.getLastHashBySnode as unknown as Sinon.SinonStub).resolves('seenhash');
+
+      retrieveStub.restore();
+      Sinon.stub(BatchRequests, 'doUnsignedSnodeBatchRequestNoRetries').callsFake(
+        async ({ unsignedSubRequests }: any) =>
+          unsignedSubRequests.map((r: any) =>
+            r.method === 'expire'
+              ? {
+                  code: 200,
+                  body: {
+                    swarm: {
+                      snodeA: {
+                        expiry: 1,
+                        signature: 'sig',
+                        updated: [],
+                        unchanged: swarmHoldsKeys ? { [keysHash]: 2 } : {},
+                      },
+                    },
+                  },
+                }
+              : { code: 200, body: { messages: [], more: false, t: 1 } }
+          ) as any
+      );
+    });
+
+    it('stays raised from one poll to the next', async () => {
+      const convo = ConvoHub.use().getOrCreate(groupPk, ConversationTypeEnum.GROUPV2);
+      const setExpired = Sinon.spy(convo, 'setIsExpired03Group');
+
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+      expect(
+        setExpired.args.map(a => a[0]),
+        'PREMISE: poll 1 raised it'
+      ).to.be.deep.eq([true]);
+
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+
+      expect(
+        setExpired.args.map(a => a[0]),
+        'nothing changed on the swarm'
+      ).to.be.deep.eq([true]);
+      expect(convo.getIsExpired03Group()).to.be.true;
+    });
+
+    it('is cleared by the poll that sees the keys back on the swarm', async () => {
+      const convo = ConvoHub.use().getOrCreate(groupPk, ConversationTypeEnum.GROUPV2);
+      const setExpired = Sinon.spy(convo, 'setIsExpired03Group');
+
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+      expect(
+        setExpired.args.map(a => a[0]),
+        'PREMISE: poll 1 raised it'
+      ).to.be.deep.eq([true]);
+
+      // A peer has put the keys back. The next poll that learns it is the next one to extend, an
+      // hour on: reset the throttle to stand for that hour passing.
+      swarmHoldsKeys = true;
+      ConfigTtlExtensionThrottle.resetForTesting();
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+
+      expect(setExpired.args.map(a => a[0])).to.be.deep.eq([true, false]);
+      expect(convo.getIsExpired03Group()).to.be.false;
+    });
+  });
+
+  describe('the keys backfill rides on polls that send a TTL extend', () => {
+    // An admin device holding no bytes for a keys message the swarm has lost from every node. Real
+    // poller, real retrieve and real backfill; only the network and the libsession worker are
+    // stubbed. A backfill fetch is the one batch that asks for the keys namespace alone.
+    const keysHash = 'groupkeyshash1';
+    let groupPk: GroupPubkeyType;
+    let workerCalls: Array<string>;
+    let expireCode: number;
+    let batch: Sinon.SinonStub;
+    let keysPath: Sinon.SinonSpy;
+
+    const isBackfillFetch = (c: Sinon.SinonSpyCall) =>
+      c.args[0].unsignedSubRequests.length === 1 &&
+      c.args[0].unsignedSubRequests[0].namespace === SnodeNamespaces.ClosedGroupKeys;
+    const sentExpire = (c: Sinon.SinonSpyCall) =>
+      c.args[0].unsignedSubRequests.some((r: any) => r.method === 'expire');
+
+    /** one poll, run to the end of the backfill and rekey it set off */
+    async function poll() {
+      const before = batch.callCount;
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+      await Promise.all(keysPath.getCalls().map(c => c.returnValue));
+      const calls = batch.getCalls().slice(before);
+      return {
+        backfillFetches: calls.filter(isBackfillFetch).length,
+        sentExpire: calls.some(sentExpire),
+      };
+    }
+
+    beforeEach(() => {
+      groupPk = TestUtils.generateFakeClosedGroupV2PkStr();
+      workerCalls = [];
+      expireCode = 200;
+      const group = { pubkeyHex: groupPk, secretKey: new Uint8Array(64).fill(7), authData: null };
+      const answers: Record<string, unknown> = {
+        activeHashes: [keysHash],
+        activeHashesByConfig: { groupInfo: [], groupMember: [], groupKeys: [keysHash] },
+        activeKeyMessages: {},
+        needsPush: false,
+        metaMerge: 0,
+        infoGet: { isDestroyed: false },
+        memberGetAllPendingRemovals: [],
+        memberGet: null,
+        keysAdmin: false,
+        memberGetAll: [],
+        keyGetAll: [],
+        getGroup: group,
+      };
+      (libsessionWorker.callLibSessionWorker as unknown as Sinon.SinonStub).callsFake(
+        async ([, fn]: any) => {
+          workerCalls.push(fn);
+          return answers[fn];
+        }
+      );
+      (
+        libsessionWorker.UserGroupsWrapperActions.getAllGroups as unknown as Sinon.SinonStub
+      ).resolves([group]);
+      Sinon.stub(SnodePool, 'getFreshSwarmFor').resolves(generateFakeSnodes(5));
+      Sinon.stub(GroupSync, 'queueNewJobIfNeeded').resolves();
+      (Data.getLastHashBySnode as unknown as Sinon.SinonStub).resolves('seenhash');
+      keysPath = Sinon.spy(ConfigRecoveryForceRekey, 'backfillKeysThenRekeyIfNeeded');
+
+      retrieveStub.restore();
+      batch = Sinon.stub(BatchRequests, 'doUnsignedSnodeBatchRequestNoRetries').callsFake(
+        async ({ unsignedSubRequests }: any) =>
+          unsignedSubRequests.map((r: any) =>
+            r.method === 'expire'
+              ? {
+                  code: expireCode,
+                  body: {
+                    swarm: {
+                      snodeA: { expiry: 1, signature: 'sig', updated: [], unchanged: {} },
+                    },
+                  },
+                }
+              : { code: 200, body: { messages: [], more: false, t: 1 } }
+          ) as any
+      );
+    });
+
+    afterEach(() => {
+      ConfigRecovery.setNowForTesting(() => Date.now());
+    });
+
+    it('the first poll after a restart backfills', async () => {
+      const first = await poll();
+
+      expect(first.sentExpire, 'PREMISE: a fresh throttle extends').to.be.true;
+      expect(first.backfillFetches, 'and the backfill ran on that same poll').to.be.greaterThan(0);
+    });
+
+    it('keys are fetched only on polls that send an extend, and the rekey still fires', async () => {
+      // The backfill bar and the extend cooldown are both an hour but start at different moments,
+      // so the bar is let lapse here while the cooldown still holds: only the extend gate can keep
+      // the second poll from fetching.
+      const first = await poll();
+      expect(first.sentExpire && first.backfillFetches > 0, 'poll 1 extends and backfills').to.be
+        .true;
+
+      ConfigRecovery.setNowForTesting(() => Date.now() + 2 * 60 * 60 * 1000);
+      const second = await poll();
+      expect(second.sentExpire, 'PREMISE: poll 2 is inside the cooldown').to.be.false;
+      expect(second.backfillFetches, 'so it fetches no keys, though the bar has lapsed').to.be.eq(
+        0
+      );
+
+      ConfigTtlExtensionThrottle.resetForTesting(); // the cooldown's hour has passed too
+      ConfigRecovery.setNowForTesting(() => Date.now() + 4 * 60 * 60 * 1000);
+      const third = await poll();
+      expect(third.sentExpire && third.backfillFetches > 0, 'poll 3 extends and backfills').to.be
+        .true;
+
+      expect(
+        workerCalls.filter(fn => fn === 'keyRekey').length,
+        'the rekey fired, on an extend poll'
+      ).to.be.eq(1);
+    });
+
+    it('a failing extend: backfill at most once within its bar, detection only from the extend that answered', async () => {
+      expireCode = 500;
+      const n = await poll();
+      expect(n.sentExpire, 'PREMISE: poll N sent an extend').to.be.true;
+      expect(n.backfillFetches, 'and backfilled, since it sent one').to.be.greaterThan(0);
+      expect(
+        ConfigRecovery.getMissingHashes(groupPk),
+        'a failed extend teaches nothing'
+      ).to.be.deep.eq([]);
+
+      expireCode = 200;
+      const next = await poll();
+      expect(next.sentExpire, 'PREMISE: a failed extend starts no cooldown, so N+1 sends it again')
+        .to.be.true;
+      expect(next.backfillFetches, 'but the backfill is still inside its bar').to.be.eq(0);
+      expect(ConfigRecovery.getMissingHashes(groupPk), 'detection came from N+1').to.be.deep.eq([
+        keysHash,
+      ]);
+    });
+  });
+
+  it('being level is a precondition, not a trigger: nothing detected -> no re-store', async () => {
+    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+    // the poller deliberately does not await recovery, so wait for the round it started
+    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+    expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber)).to.be.true;
+    expect(sendStub.called, 'being level is a precondition, not a trigger').to.be.false;
+  });
+});

@@ -195,10 +195,20 @@ async function handleMetaMergeResults(groupPk: GroupPubkeyType) {
   }
 }
 
+/**
+ * @returns whether everything fetched was actually taken in. See the note on the user equivalent:
+ * the catch below is deliberate, which is exactly why the outcome has to be returned rather than
+ * inferred from the call completing.
+ *
+ * A merge can also be LOSSY without throwing: metaMerge returns how many messages it took in, and a
+ * groupInfo or groupMember message it could not merge is simply not counted. So the count is
+ * compared, as on the user path. metaMerge counts every keys message it is given, so this cannot
+ * see a keys message that loaded nothing.
+ */
 async function handleGroupSharedConfigMessages(
   groupConfigMessages: Array<RetrieveMessageItemWithNamespace>,
   groupPk: GroupPubkeyType
-) {
+): Promise<boolean> {
   try {
     window.log.info(
       `received groupConfigMessages count: ${groupConfigMessages.length} for groupPk:${ed25519Str(
@@ -240,7 +250,7 @@ async function handleGroupSharedConfigMessages(
       } for groupPk:${ed25519Str(groupPk)}`
     );
     // do the merge with our current state
-    await MetaGroupWrapperActions.metaMerge(groupPk, toMerge);
+    const mergedCount = await MetaGroupWrapperActions.metaMerge(groupPk, toMerge);
 
     await handleMetaMergeResults(groupPk);
 
@@ -255,11 +265,20 @@ async function handleGroupSharedConfigMessages(
         groupPk,
       }) as any
     );
+
+    const fetchedCount = infos.length + members.length + keys.length;
+    if (mergedCount !== fetchedCount) {
+      window.log.warn(
+        `handleGroupSharedConfigMessages: merged ${mergedCount}/${fetchedCount} config messages for ${ed25519Str(groupPk)}`
+      );
+    }
+    return mergedCount === fetchedCount;
   } catch (e) {
     window.log.warn(
       `handleGroupSharedConfigMessages of ${groupConfigMessages.length} failed with ${e.message}`
     );
     // not rethrowing
+    return false;
   }
 }
 
