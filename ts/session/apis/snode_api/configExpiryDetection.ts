@@ -3,7 +3,8 @@ import { ExpireMessageResultItem, ExpireMessagesResultsContent } from './types';
 
 /**
  * Deciding whether a config message has expired from the swarm, from the response to the `expire`
- * request we piggyback on every poll.
+ * request a poll carries when it extends our config TTLs. That is at most once an hour per swarm,
+ * so a detection is that old by the time the next one replaces it.
  *
  * This is a normative rule shared with iOS and Android. The three clients each implement it
  * separately, so if you change the behaviour here it has to change there too. Every rule below has

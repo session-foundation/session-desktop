@@ -173,8 +173,9 @@ async function buildRetrieveRequest(
 }
 
 /**
- * Read the `expire` sub-response we piggyback on every poll to work out whether any of our config
- * messages have expired from the swarm, and record it. Acting on it happens after the merge, in
+ * Read the `expire` sub-response a poll carries when it extends our config TTLs (at most once an
+ * hour per swarm) to work out whether any of our config messages have expired from the swarm, and
+ * record it. Acting on it happens after the merge, in
  * `swarmPolling`, once we know our local state is level with the swarm.
  *
  * This only ever records; it must not throw into the polling path.
@@ -198,7 +199,7 @@ function detectExpiredConfigs({
     // Note: read from the request we actually built rather than assuming. A response to a request
     // that didn't set `extend` omits `unchanged` entirely, which makes every hash we didn't update
     // look missing — so if that flag ever changes, detection has to switch itself off rather than
-    // report the whole config gone on every poll.
+    // report the whole config gone on every extend.
     const detection = detectMissingConfigHashes({
       requestedHashes: configHashesToBump,
       swarm: (expireResult.body as { swarm?: ExpireMessagesResultsContent })?.swarm,

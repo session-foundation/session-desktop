@@ -149,9 +149,9 @@ const recoveryInFlight = new Map<AccountPubkey, Promise<boolean>>();
 /**
  * When a backfill last STARTED for a group, for any attempt that did not end holding every byte.
  *
- * The bar covers every outcome that is not success: an inconclusive attempt retried every poll
- * would ask every node of the swarm every few seconds. Stamped at the start so a slow attempt still
- * running when the next poll comes round bars that poll too.
+ * The bar covers every outcome that is not success, so an inconclusive attempt is not retried on
+ * every poll that extends config TTLs. Stamped at the start so a slow attempt still running when
+ * the next such poll comes round bars that poll too.
  *
  * Deliberately NOT a record of failure. Nothing may act on a failure remembered from an earlier
  * poll — a peer may have re-stored the keys since — so the only failure the rekey sees is the one
@@ -319,8 +319,10 @@ function localStateIsLevelAsOfCurrentPoll(pubkey: AccountPubkey) {
 }
 
 /**
- * Detection runs on every poll, including ones we won't act on. Recording it separately from
- * acting on it is what lets the precondition hold without throwing the detection away.
+ * Detection runs only on a poll that extends config TTLs, about once an hour per swarm, and that
+ * poll may be one we won't act on. Recording it separately from acting on it is what lets the
+ * precondition hold without throwing the detection away: recovery reads what is recorded here on
+ * every later level poll, until a detection sees the hash held again.
  */
 function recordDetection(pubkey: AccountPubkey, detection: ConfigExpiryDetection) {
   if (detection.status !== 'conclusive') {

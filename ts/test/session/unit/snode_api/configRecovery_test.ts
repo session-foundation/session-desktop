@@ -222,7 +222,7 @@ describe('ConfigRecovery', () => {
 
     expect(await ConfigRecovery.recoverIfNeeded(us), 'first poll recovers').to.be.true;
 
-    // the next poll still sees it missing, because the swarm hasn't caught up yet
+    // the next poll that extends still sees it missing, because the swarm hasn't caught up yet
     detectMissing([H2]);
 
     expect(await ConfigRecovery.recoverIfNeeded(us), 'second poll must not re-store').to.be.false;
