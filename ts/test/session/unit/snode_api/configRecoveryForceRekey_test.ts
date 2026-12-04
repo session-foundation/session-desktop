@@ -21,6 +21,7 @@ import { stubData } from '../../../test-utils/utils';
 import { ConvoHub } from '../../../../session/conversations';
 import { MessageSender } from '../../../../session/sending/MessageSender';
 import { StoreGroupKeysSubRequest } from '../../../../session/apis/snode_api/SnodeRequestTypes';
+import { ConversationTypeEnum } from '../../../../models/types';
 
 const { expect } = chai;
 
@@ -718,6 +719,217 @@ describe('ConfigRecovery force rekey', () => {
       await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
 
       expect(batchStub.callCount, 'one attempt across the swarm, not two').to.be.eq(3);
+    });
+
+    describe('the backfill gives up on a hash every node has twice said it lacks', () => {
+      // After a forced rekey the old generation's keys hash stays active with no bytes anywhere,
+      // so without giving up every member would ask the whole swarm for it every hour.
+      const HOUR = 60 * 60 * 1000;
+      const t0 = 1_700_000_000_000;
+      /** what Storage holds; it outlives resetForTesting, which stands in for a restart */
+      let stored: Record<string, unknown>;
+
+      beforeEach(() => {
+        stored = {};
+        TestUtils.stubStorage('get').callsFake((key: string) => stored[key] as any);
+        TestUtils.stubStorage('put').callsFake(async (key: string, value: unknown) => {
+          stored[key] = value;
+        });
+        TestUtils.stubStorage('remove').callsFake(async (key: string) => {
+          delete stored[key];
+        });
+      });
+
+      function at(ms: number) {
+        ConfigRecovery.setNowForTesting(() => ms);
+      }
+
+      function restart() {
+        ConfigRecovery.resetForTesting();
+        ConfigRecoveryForceRekey.resetForTesting();
+      }
+
+      /** two FAILED attempts a bar apart, for a member */
+      async function giveUpAsMember(answers: Record<string, NodeAnswer>) {
+        stubSwarm(answers, { admin: false });
+        at(t0);
+        expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'PREMISE').to.be.eq(
+          'failed'
+        );
+        at(t0 + HOUR);
+        expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'PREMISE').to.be.eq(
+          'failed'
+        );
+      }
+
+      it('a member: two failures a bar apart, then no further fetch, before or after a restart', async () => {
+        const answers: Record<string, NodeAnswer> = {
+          nodeA: 'empty',
+          nodeB: 'empty',
+          nodeC: 'empty',
+        };
+        await giveUpAsMember(answers);
+        expect(ConfigRecovery.givenUpKeysHashesForTesting(groupPk)).to.be.deep.eq([keysHash]);
+        const fetches = batchStub.callCount;
+
+        at(t0 + 2 * HOUR);
+        expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('barred');
+        expect(batchStub.callCount, 'no fetch for a given-up hash').to.be.eq(fetches);
+
+        restart();
+        at(t0 + 3 * HOUR);
+        expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('barred');
+        expect(batchStub.callCount, 'nor after a restart').to.be.eq(fetches);
+      });
+
+      it('two failures less than a bar apart do not give up', async () => {
+        // the bar itself is in memory, so a restart is the way two attempts come closer together
+        stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' }, { admin: false });
+        at(t0);
+        expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'PREMISE').to.be.eq(
+          'failed'
+        );
+        restart();
+        at(t0 + HOUR / 2);
+        expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'PREMISE').to.be.eq(
+          'failed'
+        );
+
+        expect(ConfigRecovery.givenUpKeysHashesForTesting(groupPk)).to.be.deep.eq([]);
+      });
+
+      it('an inconclusive attempt does not count towards giving up', async () => {
+        const answers: Record<string, NodeAnswer> = {
+          nodeA: 'timeout',
+          nodeB: 'empty',
+          nodeC: 'empty',
+        };
+        stubSwarm(answers, { admin: false });
+        at(t0);
+        expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'PREMISE').to.be.eq(
+          'inconclusive'
+        );
+        answers.nodeA = 'empty';
+        at(t0 + HOUR);
+        expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'PREMISE').to.be.eq(
+          'failed'
+        );
+
+        expect(ConfigRecovery.givenUpKeysHashesForTesting(groupPk)).to.be.deep.eq([]);
+      });
+
+      it('an admin whose every keys hash is missing keeps backfilling, and the rekey fires', async () => {
+        stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
+        // two polls whose rekey is refused for being behind: a later poll has begun since the mark
+        const behind = () => ConfigRecovery.beginPollForSwarm(groupPk);
+        at(t0);
+        behind();
+        expect(await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk)).to.be.false;
+        at(t0 + HOUR);
+        expect(await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk)).to.be.false;
+        expect(await lastOutcome(), 'PREMISE: the second failure').to.be.eq('failed');
+        expect(
+          ConfigRecovery.givenUpKeysHashesForTesting(groupPk),
+          'PREMISE: given up as far as the record goes'
+        ).to.be.deep.eq([keysHash]);
+        const fetches = batchStub.callCount;
+
+        at(t0 + 2 * HOUR);
+        levelNow();
+        const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+        expect(batchStub.callCount, 'it fetched again').to.be.greaterThan(fetches);
+        expect(await lastOutcome()).to.be.eq('failed');
+        expect(did).to.be.true;
+        expect(rekeyStub.callCount).to.be.eq(1);
+      });
+
+      it('a given-up hash seen held on the swarm is forgotten, and backfilled again', async () => {
+        await giveUpAsMember({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
+        const fetches = batchStub.callCount;
+
+        ConfigRecovery.beginPollForSwarm(groupPk);
+        ConfigRecovery.recordHeld(groupPk, [keysHash]);
+        await sleepFor(0);
+
+        expect(ConfigRecovery.givenUpKeysHashesForTesting(groupPk)).to.be.deep.eq([]);
+        expect(stored, 'and forgotten in storage').to.be.deep.eq({});
+
+        at(t0 + 2 * HOUR);
+        await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+        expect(batchStub.callCount, 'a later loss is backfilled again').to.be.greaterThan(fetches);
+      });
+
+      it('a given-up hash that leaves the active keys hashes is forgotten', async () => {
+        await giveUpAsMember({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
+
+        (MetaGroupWrapperActions.activeHashesByConfig as unknown as Sinon.SinonStub).resolves({
+          groupInfo: [],
+          groupMember: [],
+          groupKeys: [],
+        });
+        at(t0 + 2 * HOUR);
+        await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+
+        expect(ConfigRecovery.givenUpKeysHashesForTesting(groupPk)).to.be.deep.eq([]);
+        expect(stored, 'and forgotten in storage').to.be.deep.eq({});
+      });
+
+      it('a given-up hash is not logged every round, and still holds the banner up', async () => {
+        await giveUpAsMember({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
+        Sinon.stub(MetaGroupWrapperActions, 'needsPush').resolves(false);
+        const setExpired = Sinon.stub();
+        Sinon.stub(ConvoHub, 'use').returns({
+          get: () => ({
+            getIsExpired03Group: () => false,
+            setIsExpired03Group: setExpired,
+            commit: Sinon.stub().resolves(),
+          }),
+        } as any);
+        const warn = Sinon.spy(window.log, 'warn');
+
+        await ConfigRecovery.recoverIfNeeded(groupPk);
+        await ConfigRecovery.recoverIfNeeded(groupPk);
+
+        expect(
+          warn.getCalls().some(c => String(c.args[0]).includes('cannot repair from here')),
+          'no per-round warning for a hash given up on'
+        ).to.be.false;
+        expect(setExpired.calledWith(true), 'PREMISE: the round reached the banner').to.be.true;
+        expect(
+          await ConfigRecovery.recoveryHoldsGroupExpired(groupPk),
+          'the hash is still the evidence the banner is held up by'
+        ).to.be.true;
+      });
+
+      it('deleting the group drops its record', async () => {
+        await giveUpAsMember({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' });
+        expect(stored, 'PREMISE: the record was persisted').to.not.be.deep.eq({});
+        TestUtils.stubWindowFeatureFlags();
+        stubData('getAllConversations').resolves([]);
+        stubData('saveConversation').resolves();
+        await ConvoHub.use().load();
+        ConvoHub.use().getOrCreate(groupPk, ConversationTypeEnum.GROUPV2);
+        // the rest of the deletion is not this test's business: it stops at its first wrapper read
+        (UserGroupsWrapperActions.getGroup as unknown as Sinon.SinonStub).rejects(
+          new Error('stop here')
+        );
+
+        await ConvoHub.use()
+          .deleteGroup(groupPk, {
+            sendLeaveMessage: false,
+            fromSyncMessage: false,
+            deletionType: 'keepAsKicked',
+            deleteAllMessagesOnSwarm: false,
+            forceDestroyForAllMembers: false,
+            clearFetchedHashes: false,
+          })
+          .catch(() => undefined);
+
+        expect(stored).to.be.deep.eq({});
+        expect(ConfigRecovery.givenUpKeysHashesForTesting(groupPk)).to.be.deep.eq([]);
+        ConvoHub.use().reset();
+      });
     });
   });
 });

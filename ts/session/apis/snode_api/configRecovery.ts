@@ -1,7 +1,7 @@
 /* eslint-disable no-await-in-loop */
 import AbortController from 'abort-controller';
 import { GroupPubkeyType, PubkeyType } from 'libsession_util_nodejs';
-import { chunk, isEmpty } from 'lodash';
+import { chunk, isEmpty, isFinite, isPlainObject } from 'lodash';
 import { UserUtils } from '../../utils';
 import type { ConfigWrapperUser } from '../../../webworker/workers/browser/libsession_worker_functions';
 import {
@@ -31,6 +31,7 @@ import { SnodePool } from './snodePool';
 import { retrieveItemWithNamespace, SnodeAPIRetrieve } from './retrieveRequest';
 import { SnodeNamespaces } from './namespaces';
 import { Snode } from '../../../data/types';
+import { Storage } from '../../../util/storage';
 
 type SnodeSubRequestForRecovery = StoreUserConfigSubRequest | DeleteHashesFromUserNodeSubRequest;
 
@@ -165,6 +166,24 @@ const recoveryInFlight = new Map<AccountPubkey, Promise<boolean>>();
  * the attempt in its own poll returns.
  */
 const keysBackfillStartedAt = new Map<GroupPubkeyType, number>();
+/**
+ * Per group, the keys hashes a backfill has FAILED for: when the first failure was, and whether a
+ * second, at least a backfill bar later, has given up on the hash.
+ *
+ * libSession keeps the previous key generation's hashes active until a later generation arrives
+ * more than 60 days after the newest. After a forced rekey that leaves the old generation's hash
+ * active with no bytes held anywhere, and without giving up every member would ask the whole swarm
+ * for it on every extend poll for as long as libSession keeps it.
+ *
+ * PERSISTED, unlike everything else here, so a restart does not start the count over. That does
+ * not break the rule above about remembered failures: a given-up hash only stops a fetch and never
+ * authorises anything, and the rekey still acts only on the failure its own poll returns.
+ *
+ * An entry goes when its hash is no longer one we lack bytes for (it left the active keys hashes,
+ * or its bytes are now held), when a detection sees it held on the swarm, or with the group.
+ */
+type KeysBackfillFailures = Record<string, { firstFailedAt: number; givenUp: boolean }>;
+const keysBackfillFailuresByGroup = new Map<GroupPubkeyType, KeysBackfillFailures>();
 const recoveryAttemptsBySwarm = new Map<
   AccountPubkey,
   { consecutiveFailures: number; lastAttemptAt: number }
@@ -374,12 +393,19 @@ function reportedMissingThisPoll(pubkey: AccountPubkey) {
  * has nothing left to retry.
  */
 function recordHeld(pubkey: AccountPubkey, heldHashes: Array<string>) {
+  const missingThisPoll = reportedMissingThisPoll(pubkey);
+  const held = heldHashes.filter(hash => !missingThisPoll.has(hash));
+
+  // a keys hash back on the swarm is worth fetching again, so the backfill stops skipping it
+  if (PubKey.is03Pubkey(pubkey)) {
+    void forgetKeysBackfillFailures(pubkey, held);
+  }
+
   const known = missingHashesByPubkey.get(pubkey);
   if (!known) {
     return;
   }
-  const missingThisPoll = reportedMissingThisPoll(pubkey);
-  heldHashes.filter(hash => !missingThisPoll.has(hash)).forEach(hash => known.delete(hash));
+  held.forEach(hash => known.delete(hash));
   if (!known.size) {
     missingHashesByPubkey.delete(pubkey);
   }
@@ -730,9 +756,17 @@ async function groupConfigsNeedingRestore(groupPk: GroupPubkeyType, missingHashe
         // Re-examining it each round costs no network call.
         missingKeysHashes.forEach(hash => coveredHashes.add(hash));
         keysUnrecoverableHere = allKeysMissing;
-        window.log.warn(
-          `ConfigRecovery: ${missingKeysHashes.length} GroupKeys hash(es) missing for ${ed25519Str(groupPk)} and no retained bytes for them — cannot repair from here`
-        );
+        // A hash the backfill has given up on is settled as far as the log goes: it is the expected
+        // end state after a rekey, and logging it would repeat on every level poll for good. It is
+        // still covered, because settling it would take it out of the evidence above and clear the
+        // banner on the next poll.
+        const givenUp = givenUpKeysHashes(groupPk);
+        const notGivenUp = missingKeysHashes.filter(hash => !givenUp.has(hash));
+        if (notGivenUp.length) {
+          window.log.warn(
+            `ConfigRecovery: ${notGivenUp.length} GroupKeys hash(es) missing for ${ed25519Str(groupPk)} and no retained bytes for them — cannot repair from here`
+          );
+        }
       } else {
         needingRestore.push('groupKeys');
         missingKeysHashes.forEach(hash => coveredHashes.add(hash));
@@ -1136,6 +1170,123 @@ function resetForTesting() {
   missingInPoll.clear();
   recoveryInFlight.clear();
   keysBackfillStartedAt.clear();
+  keysBackfillFailuresByGroup.clear();
+}
+
+function keysBackfillFailuresStorageKey(groupPk: GroupPubkeyType) {
+  return `configRecoveryKeysBackfillFailures-${groupPk}`;
+}
+
+/** this group's failure record, read from storage the first time it is asked for */
+function keysBackfillFailures(groupPk: GroupPubkeyType): KeysBackfillFailures {
+  const cached = keysBackfillFailuresByGroup.get(groupPk);
+  if (cached) {
+    return cached;
+  }
+  const failures: KeysBackfillFailures = {};
+  try {
+    const stored = Storage.get(keysBackfillFailuresStorageKey(groupPk));
+    const parsed = typeof stored === 'string' ? JSON.parse(stored) : undefined;
+    if (isPlainObject(parsed)) {
+      // anything that is not an entry this code wrote is dropped rather than trusted
+      Object.entries(parsed).forEach(([hash, entry]: [string, any]) => {
+        if (isFinite(entry?.firstFailedAt) && typeof entry?.givenUp === 'boolean') {
+          failures[hash] = { firstFailedAt: entry.firstFailedAt, givenUp: entry.givenUp };
+        }
+      });
+    }
+  } catch (e) {
+    window.log.warn(
+      `ConfigRecovery: could not read the keys backfill record for ${ed25519Str(groupPk)}: ${e.message}`
+    );
+  }
+  keysBackfillFailuresByGroup.set(groupPk, failures);
+  return failures;
+}
+
+async function saveKeysBackfillFailures(groupPk: GroupPubkeyType) {
+  const failures = keysBackfillFailures(groupPk);
+  const key = keysBackfillFailuresStorageKey(groupPk);
+  try {
+    if (isEmpty(failures)) {
+      await Storage.remove(key);
+    } else {
+      await Storage.put(key, JSON.stringify(failures));
+    }
+  } catch (e) {
+    window.log.warn(
+      `ConfigRecovery: could not save the keys backfill record for ${ed25519Str(groupPk)}: ${e.message}`
+    );
+  }
+}
+
+function givenUpKeysHashes(groupPk: GroupPubkeyType) {
+  const failures = keysBackfillFailures(groupPk);
+  return new Set(Object.keys(failures).filter(hash => failures[hash].givenUp));
+}
+
+/** drops the entries for these hashes, and persists that if there were any */
+async function forgetKeysBackfillFailures(groupPk: GroupPubkeyType, hashes: Array<string>) {
+  const failures = keysBackfillFailures(groupPk);
+  const known = hashes.filter(hash => hash in failures);
+  if (!known.length) {
+    return;
+  }
+  known.forEach(hash => {
+    delete failures[hash];
+  });
+  await saveKeysBackfillFailures(groupPk);
+}
+
+/**
+ * Count a FAILED attempt against each hash it was for. The second failure, at least a backfill bar
+ * after the first, gives up on the hash; one sooner leaves the first where it is. A first failure
+ * dated in the future means the clock moved backwards, and the count starts again from now.
+ */
+async function recordFailedKeysBackfill(groupPk: GroupPubkeyType, hashes: Array<string>) {
+  const failures = keysBackfillFailures(groupPk);
+  const now = nowMs();
+  hashes.forEach(hash => {
+    const previous = failures[hash];
+    if (previous?.givenUp) {
+      return;
+    }
+    if (!previous || now < previous.firstFailedAt) {
+      failures[hash] = { firstFailedAt: now, givenUp: false };
+      return;
+    }
+    if (!stillWithin(previous.firstFailedAt, HASH_BAR_MS)) {
+      previous.givenUp = true;
+    }
+  });
+  await saveKeysBackfillFailures(groupPk);
+}
+
+/**
+ * An admin whose every keys hash is missing keeps backfilling given-up hashes. The rekey acts only
+ * on a FAILED from its own poll, so skipping them would starve it of the one thing that lets it
+ * run. That state ends when the rekey lands: the new keys message is a hash that is not missing.
+ */
+async function adminWithEveryKeysHashMissing(groupPk: GroupPubkeyType) {
+  const group = await UserGroupsWrapperActions.getGroup(groupPk);
+  if (!group?.secretKey?.length) {
+    return false;
+  }
+  const byConfig = await MetaGroupWrapperActions.activeHashesByConfig(groupPk);
+  return detectionSaysEveryKeysHashMissing(groupPk, byConfig.groupKeys);
+}
+
+/** the group is gone from this device, so nothing would ever clear its backfill record */
+async function forgetGroup(groupPk: GroupPubkeyType) {
+  keysBackfillFailuresByGroup.delete(groupPk);
+  keysBackfillStartedAt.delete(groupPk);
+  try {
+    await Storage.remove(keysBackfillFailuresStorageKey(groupPk));
+  } catch (e) {
+    window.log.warn(
+      `ConfigRecovery: could not remove the keys backfill record for ${ed25519Str(groupPk)}: ${e.message}`
+    );
+  }
 }
 
 /**
@@ -1193,7 +1344,7 @@ async function keysMessagesFromNode(groupPk: GroupPubkeyType, node: Snode) {
 }
 
 /**
- * - `captured`: we hold bytes for every active keys hash.
+ * - `captured`: we hold bytes for every active keys hash the backfill has not given up on.
  * - `failed`: every node of the swarm answered and none gave us bytes for a keys hash we lack.
  *   The only outcome the rekey may act on.
  * - `inconclusive`: anything else. A node that errored or timed out may be the one still holding the
@@ -1220,12 +1371,17 @@ export type KeysBackfillThisPoll = KeysBackfillOutcome | 'barred';
  * Re-loading a keys message we already hold the key for is a no-op for KEY STATE (insert_key
  * early-returns) but NOT for RETENTION: that early-return path still stores the bytes and flags a
  * dump. So this is cheap and safe against a group whose keys are perfectly healthy.
+ *
+ * @param lackingAtStart the hashes this attempt is for: those we lack bytes for, less `skipped`
+ * @param skipped hashes given up on, which do not count against `captured`
  */
-async function backfillGroupKeys(groupPk: GroupPubkeyType): Promise<KeysBackfillOutcome> {
-  const lackingAtStart = await keysHashesWeLackBytesFor(groupPk);
-  if (isEmpty(lackingAtStart)) {
-    return 'captured';
-  }
+async function backfillGroupKeys(
+  groupPk: GroupPubkeyType,
+  lackingAtStart: Array<string>,
+  skipped: Set<string>
+): Promise<KeysBackfillOutcome> {
+  const lackingToFetch = async () =>
+    (await keysHashesWeLackBytesFor(groupPk)).filter(hash => !skipped.has(hash));
 
   const swarm = await SnodePool.getSwarmFor(groupPk);
   if (isEmpty(swarm)) {
@@ -1271,7 +1427,7 @@ async function backfillGroupKeys(groupPk: GroupPubkeyType): Promise<KeysBackfill
       await LibSessionUtil.saveDumpsToDb(groupPk);
 
       // eslint-disable-next-line no-await-in-loop
-      if (isEmpty(await keysHashesWeLackBytesFor(groupPk))) {
+      if (isEmpty(await lackingToFetch())) {
         return true;
       }
     }
@@ -1320,7 +1476,8 @@ async function backfillGroupKeys(groupPk: GroupPubkeyType): Promise<KeysBackfill
 
 /**
  * The entry point the poller calls. Returns what THIS call did, which is the only failure the
- * rekey may act on.
+ * rekey may act on. `barred` when no attempt was made: inside the bar, or every hash we lack bytes
+ * for has been given up on.
  */
 async function backfillGroupKeysIfNeeded(groupPk: GroupPubkeyType): Promise<KeysBackfillThisPoll> {
   try {
@@ -1328,11 +1485,35 @@ async function backfillGroupKeysIfNeeded(groupPk: GroupPubkeyType): Promise<Keys
     if (lastStart !== undefined && stillWithin(lastStart, HASH_BAR_MS)) {
       return 'barred';
     }
+
+    const lacking = await keysHashesWeLackBytesFor(groupPk);
+    const failures = keysBackfillFailures(groupPk);
+    await forgetKeysBackfillFailures(
+      groupPk,
+      Object.keys(failures).filter(hash => !lacking.includes(hash))
+    );
+
+    if (isEmpty(lacking)) {
+      keysBackfillStartedAt.delete(groupPk);
+      return 'captured';
+    }
+
+    const givenUp = givenUpKeysHashes(groupPk);
+    const skipped =
+      givenUp.size && !(await adminWithEveryKeysHashMissing(groupPk)) ? givenUp : new Set<string>();
+    const toFetch = lacking.filter(hash => !skipped.has(hash));
+    if (!toFetch.length) {
+      return 'barred';
+    }
+
     keysBackfillStartedAt.set(groupPk, nowMs());
 
-    const outcome = await backfillGroupKeys(groupPk);
+    const outcome = await backfillGroupKeys(groupPk, toFetch, skipped);
     if (outcome === 'captured') {
       keysBackfillStartedAt.delete(groupPk);
+    }
+    if (outcome === 'failed') {
+      await recordFailedKeysBackfill(groupPk, toFetch);
     }
     return outcome;
   } catch (e) {
@@ -1459,8 +1640,15 @@ function barredHashCountForTesting() {
   return hashSettledAt.size;
 }
 
+/** exported for tests only */
+function givenUpKeysHashesForTesting(groupPk: GroupPubkeyType) {
+  return [...givenUpKeysHashes(groupPk)];
+}
+
 export const ConfigRecovery = {
   barredHashCountForTesting,
+  givenUpKeysHashesForTesting,
+  forgetGroup,
   trackedDetectionCountForTesting,
   markLocalStateLevelWithSwarm,
   beginPollForSwarm,
