@@ -544,6 +544,37 @@ describe('ConfigRecovery (groups)', () => {
     expect(setExpired.calledWith(true), 'the keys are back on the swarm').to.be.false;
   });
 
+  it('a batch the sender answers with nothing is inconclusive: no banner, nothing recorded', async () => {
+    // The real sender, not a stub of it. A non-200 row anywhere in a batch makes the layer below
+    // throw; the sender retries the whole batch and then returns nothing for it, so keys stores
+    // that landed beside a failed groupInfo store come back looking like keys that did not.
+    const setExpired = stubExpiredFlag();
+    stubGroup({ retainedKeyMessages: { [KEYS_HASH]: new Uint8Array([9]) } });
+    detectMissing([INFO_HASH, KEYS_HASH]);
+    ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+    sendStub.restore();
+    Sinon.stub(MessageSender, 'getMinRetryTimeout').returns(0);
+    const belowSender = Sinon.stub(MessageSender, 'sendMessagesDataToSnode').rejects(
+      new Error('500 for the groupInfo store')
+    );
+
+    const stored = await ConfigRecovery.recoverIfNeeded(groupPk);
+
+    const sent = belowSender.getCalls().flatMap(c => c.args[0].sortedSubRequests as Array<unknown>);
+    expect(
+      sent.some(r => r instanceof StoreGroupKeysSubRequest) &&
+        sent.some(r => r instanceof StoreGroupInfoSubRequest),
+      'PREMISE: the keys and groupInfo stores went out in one batch'
+    ).to.be.true;
+    expect(stored, 'PREMISE: the round did not store').to.be.false;
+    expect(setExpired.calledWith(true), 'no banner from a batch that returned nothing').to.be.false;
+    expect(ConfigRecovery.barredHashCountForTesting(), 'no store recorded as landed').to.be.eq(0);
+    expect(ConfigRecovery.getMissingHashes(groupPk), 'both stay to be retried').to.have.members([
+      INFO_HASH,
+      KEYS_HASH,
+    ]);
+  });
+
   it('bytes held only for keys messages that are NOT missing: nothing is re-sent', async () => {
     // Those bytes cannot put back the hash that is gone. Sending them anyway lands every time, so
     // it counts as progress, the backoff never grows, and the same stores go out on every poll.

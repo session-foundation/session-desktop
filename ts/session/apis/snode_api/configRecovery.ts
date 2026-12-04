@@ -521,6 +521,10 @@ async function userVariantsNeedingRestore(missingHashes: Array<string>) {
 /**
  * @returns `stored` — every part of every config landed, which is what bars a hash from retry (
  * a multipart config counts as stored only when all its parts do).
+ * @returns `inconclusive` — a store batch came back with no per-sub-request result. The sender
+ * returns nothing at all once any row of a batch fails, so a batch whose keys stores landed and
+ * whose later store failed looks the same as one where nothing landed: no store in it may be read
+ * as failed.
  * @returns `progressed` — at least one config landed IN FULL, so its hashes are now barred and the
  * next round is strictly smaller. Deliberately separate from `stored`: a swarm where one of several
  * configs succeeded is converging, and backing off would penalise it for that.
@@ -534,7 +538,7 @@ async function userVariantsNeedingRestore(missingHashes: Array<string>) {
  */
 async function restoreUserConfigs(
   variants: Array<ConfigWrapperUser>
-): Promise<{ stored: boolean; progressed: boolean }> {
+): Promise<{ stored: boolean; progressed: boolean; inconclusive: boolean }> {
   const us = UserUtils.getOurPubKeyStrFromCache() as PubkeyType;
 
   /** one entry per config we are putting back, so success can be attributed per config */
@@ -573,7 +577,7 @@ async function restoreUserConfigs(
 
   const allStores = restores.flatMap(r => r.stores);
   if (!allStores.length) {
-    return { stored: false, progressed: false };
+    return { stored: false, progressed: false, inconclusive: false };
   }
 
   // The batch endpoint takes at most MAX_SUBREQUESTS_COUNT sub-requests INCLUSIVE, and an oversized
@@ -604,7 +608,7 @@ async function restoreUserConfigs(
       window.log.warn(
         `ConfigRecovery: unexpected result length for ${ed25519Str(us)}: expected ${batch.length} but got ${result?.length}`
       );
-      return false;
+      return 'noResult';
     }
 
     // A batch reports PER SUB-REQUEST, so the right number of results says nothing about whether
@@ -615,7 +619,7 @@ async function restoreUserConfigs(
       }
     });
 
-    return result.every(m => m.code === 200);
+    return result.every(m => m.code === 200) ? 'ok' : 'failed';
   };
 
   const storeBatches = chunk(allStores, MAX_SUBREQUESTS_COUNT);
@@ -623,10 +627,12 @@ async function restoreUserConfigs(
     `ConfigRecovery: re-storing ${allStores.length} config message(s) for ${ed25519Str(us)} in ${storeBatches.length} batch(es) (variants: ${variants.join(', ')})`
   );
 
+  let inconclusive = false;
   for (let i = 0; i < storeBatches.length; i++) {
     // eslint-disable-next-line no-await-in-loop
-    const ok = await sendBatch(storeBatches[i]);
-    if (!ok) {
+    const sent = await sendBatch(storeBatches[i]);
+    if (sent !== 'ok') {
+      inconclusive = sent === 'noResult';
       break; // later batches are pointless, and the delete below is now narrower
     }
   }
@@ -656,7 +662,7 @@ async function restoreUserConfigs(
     await LibSessionUtil.saveDumpsToDb(us);
   }
 
-  return { stored: fullyLanded.length === restores.length, progressed };
+  return { stored: fullyLanded.length === restores.length, progressed, inconclusive };
 }
 
 /** the group sub-configs recovery can put back */
@@ -774,10 +780,10 @@ async function groupConfigsNeedingRestore(groupPk: GroupPubkeyType, missingHashe
 async function restoreGroupConfigs(
   groupPk: GroupPubkeyType,
   configs: Array<RestorableGroupConfig>
-): Promise<{ stored: boolean; progressed: boolean; keysLanded: boolean }> {
+): Promise<{ stored: boolean; progressed: boolean; keysLanded: boolean; inconclusive: boolean }> {
   const group = await UserGroupsWrapperActions.getGroup(groupPk);
   if (!group) {
-    return { stored: false, progressed: false, keysLanded: false };
+    return { stored: false, progressed: false, keysLanded: false, inconclusive: false };
   }
 
   const needsPushed = configs.some(c => c !== 'groupKeys');
@@ -849,7 +855,7 @@ async function restoreGroupConfigs(
 
   const allStores = restores.flatMap(r => r.stores);
   if (!allStores.length) {
-    return { stored: false, progressed: false, keysLanded: false };
+    return { stored: false, progressed: false, keysLanded: false, inconclusive: false };
   }
 
   const landed = new Map<StoreGroupConfigSubRequestForRecovery, boolean>();
@@ -872,7 +878,7 @@ async function restoreGroupConfigs(
       window.log.warn(
         `ConfigRecovery: unexpected result length for ${ed25519Str(groupPk)}: expected ${batch.length} but got ${result?.length}`
       );
-      return false;
+      return 'noResult';
     }
 
     batch.forEach((request, i) => {
@@ -885,7 +891,7 @@ async function restoreGroupConfigs(
       }
     });
 
-    return result.every(m => m.code === 200);
+    return result.every(m => m.code === 200) ? 'ok' : 'failed';
   };
 
   const storeBatches = chunk(allStores, MAX_SUBREQUESTS_COUNT);
@@ -893,9 +899,11 @@ async function restoreGroupConfigs(
     `ConfigRecovery: re-storing ${allStores.length} config message(s) for group ${ed25519Str(groupPk)} in ${storeBatches.length} batch(es) (configs: ${configs.join(', ')})`
   );
 
+  let inconclusive = false;
   for (let i = 0; i < storeBatches.length; i++) {
-    const ok = await sendBatch(storeBatches[i]);
-    if (!ok) {
+    const sent = await sendBatch(storeBatches[i]);
+    if (sent !== 'ok') {
+      inconclusive = sent === 'noResult';
       break;
     }
   }
@@ -954,7 +962,7 @@ async function restoreGroupConfigs(
     await LibSessionUtil.saveDumpsToDb(groupPk);
   }
 
-  return { stored: fullyLanded.length === restores.length, progressed, keysLanded };
+  return { stored: fullyLanded.length === restores.length, progressed, keysLanded, inconclusive };
 }
 
 /**
@@ -1078,10 +1086,12 @@ async function runRecoveryRound(pubkey: AccountPubkey): Promise<boolean> {
     // the user needs to know. Two conditions, both about the keys alone: whether the round as a
     // whole stored says nothing about them (a failed groupInfo would raise the banner over keys
     // that just landed), and a group with a keys hash still on the swarm is not expired however
-    // the re-store went. A later successful round clears it eagerly.
+    // the re-store went. A later successful round clears it eagerly. A batch the sender answered
+    // with nothing says nothing about the keys either, so that round raises nothing.
     const keysStillGone =
       keysWereRestorable &&
       'keysLanded' in restore &&
+      !restore.inconclusive &&
       !restore.keysLanded &&
       'allKeysMissing' in inspection &&
       inspection.allKeysMissing;
