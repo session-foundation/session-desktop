@@ -609,6 +609,56 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
       expect(sendStub.called).to.be.false;
     });
 
+    it('one polled node reporting a hash held does not clear another reporting it missing', async () => {
+      // A poll asks two nodes and reads each expire answer as it arrives. The first to answer
+      // reports the hash missing; the second, answering after it, reports it held.
+      retrieveStub.restore();
+      let calls = 0;
+      const batch = Sinon.stub(BatchRequests, 'doUnsignedSnodeBatchRequestNoRetries').callsFake(
+        async ({ unsignedSubRequests }: any) => {
+          calls += 1;
+          const holds = calls > 1;
+          if (holds) {
+            await sleepFor(20);
+          }
+          return unsignedSubRequests.map((r: any) =>
+            r.method === 'expire'
+              ? {
+                  code: 200,
+                  body: {
+                    swarm: {
+                      snodeA: {
+                        expiry: 1,
+                        signature: 'sig',
+                        updated: [],
+                        unchanged: holds ? { [missingHash]: 2 } : {},
+                      },
+                    },
+                  },
+                }
+              : { code: 200, body: { messages: [], more: false, t: 1 } }
+          ) as any;
+        }
+      );
+      const recordHeld = Sinon.spy(ConfigRecovery, 'recordHeld');
+
+      await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+      await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+
+      expect(
+        expireAskedAbout(batch).filter(hash => hash === missingHash).length,
+        'PREMISE: both nodes were asked about the hash'
+      ).to.be.eq(2);
+      expect(
+        recordHeld.calledWithMatch(ourNumber, [missingHash]),
+        'PREMISE: the second answer reported it held'
+      ).to.be.true;
+      expect(ConfigRecovery.getMissingHashes(ourNumber), 'the missing entry stays').to.include(
+        missingHash
+      );
+      expect(sendStub.called, 'and it goes back').to.be.true;
+    });
+
     it('a poll inside the extension cooldown sends no expire and records nothing', async () => {
       // A throttled poll asks the swarm nothing about our hashes, so it has learned nothing: the
       // silence must not read as "none of them unchanged", which is every hash gone.

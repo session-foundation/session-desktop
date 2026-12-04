@@ -139,6 +139,13 @@ const swarmsWithIncompleteMerge = new Set<AccountPubkey>();
 const hashSettledAt = new Map<string, number>();
 const missingHashesByPubkey = new Map<AccountPubkey, Set<string>>();
 /**
+ * pubkey -> the hashes a detection reported missing during the poll that holds this token.
+ *
+ * A poll asks two nodes, and each response is a detection of its own. One node reporting a hash
+ * absent is enough, so a second response in the same poll that reports it held must not clear it.
+ */
+const missingInPoll = new Map<AccountPubkey, { pollToken: number; hashes: Set<string> }>();
+/**
  * Swarms with a recovery round currently running — see the guard at the top of recoverIfNeeded.
  *
  * Holds the round's promise rather than just a marker, so a caller that wants to know when the
@@ -340,11 +347,26 @@ function recordDetection(pubkey: AccountPubkey, detection: ConfigExpiryDetection
   const known = missingHashesByPubkey.get(pubkey) ?? new Set<string>();
   detection.missingHashes.forEach(hash => known.add(hash));
   missingHashesByPubkey.set(pubkey, known);
+
+  const pollToken = currentPollToken.get(pubkey);
+  if (pollToken !== undefined) {
+    const thisPoll = missingInPoll.get(pubkey);
+    const hashes = thisPoll?.pollToken === pollToken ? thisPoll.hashes : new Set<string>();
+    detection.missingHashes.forEach(hash => hashes.add(hash));
+    missingInPoll.set(pubkey, { pollToken, hashes });
+  }
+}
+
+/** the hashes some response in the poll running now reported missing */
+function reportedMissingThisPoll(pubkey: AccountPubkey) {
+  const thisPoll = missingInPoll.get(pubkey);
+  const pollToken = currentPollToken.get(pubkey);
+  return thisPoll && thisPoll.pollToken === pollToken ? thisPoll.hashes : new Set<string>();
 }
 
 /**
  * Forget detections for hashes a conclusive detection has just seen held by every snode that
- * answered it.
+ * answered it, unless another response in the same poll reported them missing.
  *
  * Without this, a hash once reported missing stays missing for the life of the process: the banner
  * is re-raised from it every round after a peer has put the keys back, and the rekey reads it as
@@ -356,7 +378,8 @@ function recordHeld(pubkey: AccountPubkey, heldHashes: Array<string>) {
   if (!known) {
     return;
   }
-  heldHashes.forEach(hash => known.delete(hash));
+  const missingThisPoll = reportedMissingThisPoll(pubkey);
+  heldHashes.filter(hash => !missingThisPoll.has(hash)).forEach(hash => known.delete(hash));
   if (!known.size) {
     missingHashesByPubkey.delete(pubkey);
   }
@@ -1100,6 +1123,7 @@ function resetForTesting() {
   recoveryAttemptsBySwarm.clear();
   hashSettledAt.clear();
   missingHashesByPubkey.clear();
+  missingInPoll.clear();
   recoveryInFlight.clear();
   keysBackfillStartedAt.clear();
 }
