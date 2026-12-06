@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import path from 'path';
 
 import { createFileHandler, isPathInside } from '../../node/protocol_filter';
 
@@ -36,11 +37,19 @@ describe('protocol_filter', () => {
   });
 
   describe('createFileHandler', () => {
-    const handler = createFileHandler({
-      userDataPath: '/nonexistent/config/Session',
-      installPath: '/nonexistent/opt/Session',
-      isWindows: false,
-    });
+    // the handler normalizes paths with the conventions of the platform it runs on,
+    // so the directories and the urls of these tests follow that platform too
+    const isWindows = process.platform === 'win32';
+    const root = isWindows ? 'C:\\nonexistent' : '/nonexistent';
+    const userDataPath = path.join(root, 'config', 'Session');
+    const installPath = path.join(root, 'opt', 'Session');
+
+    const handler = createFileHandler({ userDataPath, installPath, isWindows });
+
+    function fileUrl(...segments: Array<string>) {
+      const target = [root, ...segments].join('/').replace(/\\/g, '/');
+      return isWindows ? `file:///${target}` : `file://${target}`;
+    }
 
     function request(url: string) {
       let result: any = 'not called';
@@ -51,22 +60,22 @@ describe('protocol_filter', () => {
     }
 
     it('serves a file inside the user data or the install directory', () => {
-      expect(request('file:///nonexistent/config/Session/attachments/file?x=1#y')).to.deep.equal({
-        path: '/nonexistent/config/Session/attachments/file',
-      });
-      expect(request('file:///nonexistent/opt/Session/resources/app.asar')).to.deep.equal({
-        path: '/nonexistent/opt/Session/resources/app.asar',
+      expect(request(`${fileUrl('config', 'Session', 'attachments', 'file')}?x=1#y`)).to.deep.equal(
+        { path: path.join(userDataPath, 'attachments', 'file') }
+      );
+      expect(request(fileUrl('opt', 'Session', 'resources', 'app.asar'))).to.deep.equal({
+        path: path.join(installPath, 'resources', 'app.asar'),
       });
     });
 
     it('denies a file in a sibling directory whose name starts with the same characters', () => {
-      expect(request('file:///nonexistent/config/Session-other/file')).to.be.undefined;
-      expect(request('file:///nonexistent/opt/Session.old/resources/app.asar')).to.be.undefined;
+      expect(request(fileUrl('config', 'Session-other', 'file'))).to.be.undefined;
+      expect(request(fileUrl('opt', 'Session.old', 'resources', 'app.asar'))).to.be.undefined;
     });
 
     it('denies a file outside both directories', () => {
-      expect(request('file:///etc/passwd')).to.be.undefined;
-      expect(request('file:///nonexistent/config/Session/../other/file')).to.be.undefined;
+      expect(request(fileUrl('other', 'file'))).to.be.undefined;
+      expect(request(fileUrl('config', 'Session', '..', 'other', 'file'))).to.be.undefined;
     });
   });
 });
