@@ -71,6 +71,8 @@ import { useOverlayChooseAction } from '../../hooks/useOverlayChooseAction';
 import { Flex } from '../basic/Flex';
 import { FlexSpacer } from '../basic/Text';
 import { focusVisibleOutline } from '../../styles/focusVisible';
+import { useConversationListCollapsed } from '../../state/selectors/settings';
+import { setConversationListCollapsed } from '../../state/ducks/settings';
 
 const StyledContainerAvatar = styled.button`
   position: relative;
@@ -189,6 +191,28 @@ function useNewConversationKeyboardShortcut() {
   useKeyboardShortcut({ shortcut: KbdShortcut.newMessage, handler: () => openNewMessage() });
   useKeyboardShortcut({ shortcut: KbdShortcut.createGroup, handler: () => openCreateGroup() });
   useKeyboardShortcut({ shortcut: KbdShortcut.joinCommunity, handler: () => openJoinCommunity() });
+}
+
+/**
+ * Collapses or shows the conversation list, with a button and with a keyboard shortcut.
+ * The actions panel stays, so the button is always there to show the list again.
+ */
+function ConversationListToggleButton() {
+  const collapsed = useConversationListCollapsed();
+  const toggle = () => void setConversationListCollapsed(!collapsed);
+
+  useKeyboardShortcut({ shortcut: KbdShortcut.toggleConversationList, handler: toggle });
+
+  return (
+    <SessionLucideIconButton
+      margin="0 0 0 0"
+      iconSize="medium"
+      padding="var(--margins-md)"
+      unicode={collapsed ? LUCIDE_ICONS_UNICODE.CHEVRON_RIGHT : LUCIDE_ICONS_UNICODE.CHEVRON_LEFT}
+      dataTestId="conversation-list-toggle"
+      onClick={toggle}
+    />
+  );
 }
 
 function useDebugThemeSwitch() {
@@ -372,6 +396,7 @@ export const ActionsPanel = () => {
           $flexGap="var(--margins-lg)"
           $flexDirection="column"
         >
+          <ConversationListToggleButton />
           <OnionStatusLight
             handleClick={() => {
               dispatch(onionPathModal({}));

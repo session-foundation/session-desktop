@@ -14,6 +14,8 @@ import { LucideIcon } from './icon/LucideIcon';
 import { useKeyboardShortcut } from '../hooks/useKeyboardShortcut';
 import { focusVisibleDisabled } from '../styles/focusVisible';
 import { isEscapeKey, KbdShortcut } from '../util/keyboardShortcuts';
+import { useConversationListCollapsed } from '../state/selectors/settings';
+import { setConversationListCollapsed } from '../state/ducks/settings';
 
 const StyledSearchInput = styled.div`
   height: var(--search-input-height);
@@ -70,10 +72,21 @@ export const SessionSearchInput = ({ searchType }: { searchType: SearchType }) =
   const convoCount = useSelector(getConversationsCount);
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const conversationListCollapsed = useConversationListCollapsed();
 
   useKeyboardShortcut({
     shortcut: KbdShortcut.conversationListSearch,
-    handler: () => inputRef.current?.focus(),
+    handler: () => {
+      if (!conversationListCollapsed) {
+        inputRef.current?.focus();
+        return;
+      }
+      // the search lives in the conversation list: show it again, then focus once it is displayed
+      void (async () => {
+        await setConversationListCollapsed(false);
+        requestAnimationFrame(() => inputRef.current?.focus());
+      })();
+    },
   });
 
   // just after onboard we only have a conversation with ourself

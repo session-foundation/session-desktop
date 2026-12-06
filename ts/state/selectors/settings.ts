@@ -35,6 +35,14 @@ export const getDismissedRecoveryPhrasePrompt = (state: StateType): boolean =>
 export const getHideMessageRequestBanner = (state: StateType): boolean =>
   state.settings.settingsBools[SettingsKey.hideMessageRequests];
 
+const getConversationListCollapsed = (state: StateType): boolean =>
+  state.settings.settingsBools[SettingsKey.conversationListCollapsed];
+
+export const useConversationListCollapsed = () => {
+  const value = useSelector(getConversationListCollapsed);
+  return Boolean(value);
+};
+
 export const useHasLinkPreviewEnabled = () => {
   const value = useSelector(getLinkPreviewEnabled);
   return Boolean(value);

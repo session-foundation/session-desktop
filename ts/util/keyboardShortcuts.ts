@@ -142,6 +142,12 @@ export const KbdShortcut = {
     withCtrl: true,
     keys: ['f'],
   },
+  toggleConversationList: {
+    name: 'Toggle Conversation List',
+    scope: 'mainScreen',
+    withCtrl: true,
+    keys: ['b'],
+  },
 
   // Right Panel Shortcuts
   closeRightPanel: { name: 'Close Panel', scope: 'rightPanel', keys: ['Escape'] },
@@ -215,6 +221,7 @@ export const KbdShortcutInformation: Record<string, Array<KbdShortcutOptions>> =
     KbdShortcut.openNoteToSelf,
     KbdShortcut.closeOpenConversation,
     KbdShortcut.conversationListSearch,
+    KbdShortcut.toggleConversationList,
     KbdShortcut.keyboardShortcutModal,
     baseConversationNavigation,
   ],

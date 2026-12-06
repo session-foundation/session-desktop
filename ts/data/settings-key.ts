@@ -67,6 +67,7 @@ export const SettingsKey = {
   showRecoveryPhrasePrompt: 'showRecoveryPhrasePrompt',
   dismissedRecoveryPhrasePrompt: 'dismissedRecoveryPhrasePrompt',
   hideMessageRequests: 'hideMessageRequests',
+  conversationListCollapsed: 'conversationListCollapsed',
   identityKey: 'identityKey',
   blocked: 'blocked',
   numberId: 'number_id',
