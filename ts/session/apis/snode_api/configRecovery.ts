@@ -79,9 +79,10 @@ type AccountPubkey = PubkeyType | GroupPubkeyType;
  */
 
 /**
- * None of this state is persisted, deliberately rather than merely unimplemented: the level-with-swarm rule asks
- * what has happened since this process started, so a verdict reloaded from disk would be answering
- * that question about a previous run.
+ * None of this state is persisted, deliberately rather than merely unimplemented, except the keys
+ * backfill's give-up record (`KeysBackfillFailures` below), which only stops a fetch and never
+ * authorises anything. The level-with-swarm rule asks what has happened since this process started,
+ * so a verdict reloaded from disk would be answering that question about a previous run.
  *
  * The scoping is NOT uniform across these declarations, though it reads as if it should be and it
  * once was — the two Sets below are session-scoped, `hashSettledAt` is time-bounded.
