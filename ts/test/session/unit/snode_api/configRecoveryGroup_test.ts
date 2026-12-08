@@ -958,6 +958,108 @@ describe('ConfigRecovery (groups)', () => {
     });
   });
 
+  describe('against the real libSession wrapper', () => {
+    const storedAt = 1_700_000_000_000;
+
+    /**
+     * This creates a group, an admin wrapper over it, and a full rekey that the wrapper accepts.
+     */
+    async function realGroup() {
+      const adminKeys = await TestUtils.generateUserKeyPairs();
+      const created = new UserGroupsWrapperNode(
+        adminKeys.ed25519KeyPair.privateKey,
+        null
+      ).createGroup();
+      const wrapper = () =>
+        new MetaGroupWrapperNode({
+          groupEd25519Pubkey: toFixedUint8ArrayOfLength(
+            HexString.fromHexString(created.pubkeyHex.slice(2)),
+            32
+          ).buffer,
+          groupEd25519Secretkey: created.secretKey,
+          metaDumped: null,
+          userEd25519Secretkey: toFixedUint8ArrayOfLength(adminKeys.ed25519KeyPair.privateKey, 64)
+            .buffer,
+        });
+      const author = wrapper();
+      author.keyRekey();
+      const rekey = author.push().groupKeys!.data;
+      return { wrapper, rekey, secretKey: created.secretKey };
+    }
+
+    /** This routes the keys calls that the recovery code makes to a real wrapper. */
+    function routeKeysCallsTo(real: MetaGroupWrapperNode) {
+      (MetaGroupWrapperActions.keysUnretainedHashes as unknown as Sinon.SinonStub).callsFake(
+        async () => real.keysUnretainedHashes()
+      );
+      (MetaGroupWrapperActions.keysReplaceMessageHash as unknown as Sinon.SinonStub).callsFake(
+        async (_pk: GroupPubkeyType, stored: string, returned: string) =>
+          real.keysReplaceMessageHash(stored, returned)
+      );
+      Sinon.stub(MetaGroupWrapperActions, 'activeKeyMessages').callsFake(async () =>
+        real.activeKeyMessages()
+      );
+      Sinon.stub(MetaGroupWrapperActions, 'metaMerge').callsFake(async (_pk, args) =>
+        real.metaMerge(args)
+      );
+    }
+
+    it('the backfill loads a keys message that follows one libSession rejects', async () => {
+      const { wrapper, rekey } = await realGroup();
+      // A rekey for another group fails verification against this group's key.
+      const foreign = (await realGroup()).rekey;
+      const keysItem = (hash: string, data: Uint8Array) => ({
+        hash,
+        data: fromArrayBufferToBase64(data),
+        timestamp: storedAt,
+        expiration: 2e12,
+      });
+
+      const probe = wrapper();
+      expect(
+        () =>
+          probe.metaMerge({
+            groupInfo: [],
+            groupMember: [],
+            groupKeys: [
+              { hash: 'foreignhash', data: foreign, timestampMs: storedAt },
+              { hash: 'rekeyhash', data: rekey, timestampMs: storedAt },
+            ],
+          }),
+        'PREMISE: one merge call throws at the rejected message'
+      ).to.throw();
+      expect(
+        probe.activeHashesByConfig().groupKeys,
+        'PREMISE: and leaves the message after it unloaded'
+      ).to.be.deep.eq([]);
+
+      const member = wrapper();
+      routeKeysCallsTo(member);
+      // The hash is reported active with no bytes held. A real dump from before retention produces
+      // this state, and a new wrapper cannot.
+      Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').resolves({
+        groupInfo: [],
+        groupMember: [],
+        groupKeys: ['rekeyhash'],
+      });
+      const swarm = [{ pubkey_ed25519: 'ed', ip: '1', port: 1 }] as any;
+      Sinon.stub(SnodePool, 'getSwarmFor').resolves(swarm);
+      Sinon.stub(SnodePool, 'getFreshSwarmFor').resolves(swarm);
+      Sinon.stub(SnodeAPIRetrieve, 'retrieveNextMessagesNoRetries').resolves([
+        {
+          code: 200,
+          namespace: SnodeNamespaces.ClosedGroupKeys,
+          messages: {
+            messages: [keysItem('foreignhash', foreign), keysItem('rekeyhash', rekey)],
+          },
+        },
+      ] as any);
+
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('captured');
+      expect(Object.keys(member.activeKeyMessages())).to.be.deep.eq(['rekeyhash']);
+    });
+  });
+
   it('a group whose details could not be read is inspected again next round, and re-stored', async () => {
     // A throw is not a guard verdict, so it must settle nothing: the hash stays retryable.
     stubGroup();

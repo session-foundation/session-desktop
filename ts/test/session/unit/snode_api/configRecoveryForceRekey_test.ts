@@ -402,16 +402,33 @@ describe('ConfigRecovery force rekey', () => {
     const asSnodes = (names: Array<string>) =>
       names.map((pubkey_ed25519, i) => ({ pubkey_ed25519, ip: `${i}`, port: i })) as any;
 
-    type NodeAnswer = 'empty' | 'has-message' | 'timeout';
+    /**
+     * This names a keys message libSession rejects, such as one whose signature does not verify.
+     */
+    const rejectedHash = 'rejectedhash';
+
+    /**
+     * `rejected` holds only a message libSession rejects, and `rejected-then-message` holds that
+     * message followed by the one we lack, in that order.
+     */
+    type NodeAnswer = 'empty' | 'has-message' | 'timeout' | 'rejected' | 'rejected-then-message';
 
     function answer(kind: NodeAnswer) {
       if (kind === 'timeout') {
         throw new Error('timeout');
       }
-      const messages =
-        kind === 'has-message'
-          ? [{ hash: keysHash, data: 'AQID', timestamp: 1_700_000_000_000, expiration: 2e12 }]
-          : [];
+      const item = (hash: string) => ({
+        hash,
+        data: 'AQID',
+        timestamp: 1_700_000_000_000,
+        expiration: 2e12,
+      });
+      const messages = {
+        empty: [],
+        'has-message': [item(keysHash)],
+        rejected: [item(rejectedHash)],
+        'rejected-then-message': [item(rejectedHash), item(keysHash)],
+      }[kind];
       return [{ code: 200, body: { messages, more: false, t: 1_700_000_000_000 } }];
     }
 
@@ -433,9 +450,17 @@ describe('ConfigRecovery force rekey', () => {
         async (): Promise<Record<string, Uint8Array>> =>
           merged ? { [keysHash]: new Uint8Array([1, 2, 3]) } : {}
       );
+      // As in the wrapper, the messages load in order and the first one libSession rejects throws,
+      // which leaves every later message in the same call unloaded.
       Sinon.stub(MetaGroupWrapperActions, 'metaMerge').callsFake(async (_pk, args) => {
-        merged = merged || !!args.groupKeys?.some(m => m.hash === keysHash);
-        return args.groupKeys?.length ?? 0;
+        const keys = args.groupKeys ?? [];
+        for (let i = 0; i < keys.length; i++) {
+          if (keys[i].hash === rejectedHash) {
+            throw new Error('Key message signature verification failed');
+          }
+          merged = merged || keys[i].hash === keysHash;
+        }
+        return keys.length;
       });
       cachedNodes = nodes;
       Sinon.stub(SnodePool, 'getSwarmFor').callsFake(async () => asSnodes(cachedNodes));
@@ -601,6 +626,31 @@ describe('ConfigRecovery force rekey', () => {
       expect(nodesAsked(), 'PREMISE: two nodes were asked').to.be.deep.eq(['nodeA', 'nodeB']);
       expect(merged, 'PREMISE: and the bytes were captured').to.be.true;
       expect(cursorWrites.called, 'no cursor written by the backfill').to.be.false;
+    });
+
+    it('a keys message libSession rejects does not stop the rest of that response from loading', async () => {
+      stubSwarm({ nodeA: 'rejected-then-message', nodeB: 'empty', nodeC: 'empty' });
+
+      const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+      expect(merged, 'the message after the rejected one was loaded').to.be.true;
+      expect(nodesAsked(), 'and node A was enough').to.be.deep.eq(['nodeA']);
+      expect(await lastOutcome()).to.be.eq('captured');
+      expect(did).to.be.false;
+    });
+
+    it('a node whose response held a message libSession rejects has still answered', async () => {
+      // Every node answered and none gave us the bytes we lack, which is a failed attempt. Counting
+      // those nodes as silent would make it inconclusive, and the rekey could never act on it.
+      stubSwarm({ nodeA: 'rejected', nodeB: 'rejected', nodeC: 'rejected' });
+
+      const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+      expect(nodesAsked(), 'PREMISE: every node was asked').to.be.deep.eq(nodes);
+      expect(merged, 'PREMISE: nothing we lack was loaded').to.be.false;
+      expect(await lastOutcome()).to.be.eq('failed');
+      expect(did, 'and the rekey may act on it').to.be.true;
+      expect(rekeyStub.callCount).to.be.eq(1);
     });
 
     it('a partial capture is inconclusive, and barred', async () => {
