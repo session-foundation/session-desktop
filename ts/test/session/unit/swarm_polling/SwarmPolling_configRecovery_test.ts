@@ -1,7 +1,12 @@
 import chai from 'chai';
 import { describe } from 'mocha';
 import Sinon from 'sinon';
-import { GroupPubkeyType, PubkeyType } from 'libsession_util_nodejs';
+import {
+  GroupPubkeyType,
+  MetaGroupWrapperNode,
+  PubkeyType,
+  UserGroupsWrapperNode,
+} from 'libsession_util_nodejs';
 
 import { ConversationTypeEnum } from '../../../../models/types';
 import { Convo } from '../../../../models/conversation';
@@ -31,6 +36,9 @@ import * as libsessionWorker from '../../../../webworker/workers/browser/libsess
 import { TestUtils } from '../../../test-utils';
 import { generateFakeSnodes, stubData } from '../../../test-utils/utils';
 import { ReduxOnionSelectors } from '../../../../state/selectors/onions';
+import { HexString } from '../../../../node/hexStrings';
+import { toFixedUint8ArrayOfLength } from '../../../../types/sqlSharedTypes';
+import { fromArrayBufferToBase64 } from '../../../../session/utils/String';
 
 const { expect } = chai;
 
@@ -838,6 +846,159 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
 
       expect(setExpired.args.map(a => a[0])).to.be.deep.eq([true, false]);
       expect(convo.getIsExpired03Group()).to.be.false;
+    });
+  });
+
+  describe('a group poll whose keys messages include ones libSession rejects', () => {
+    // The group is real and so is the wrapper's merge. Only the network and the worker boundary
+    // are stubbed, so the merge order, the count and the rejections are libSession's own.
+    const storedAt = 1_700_000_000_000;
+    let groupPk: GroupPubkeyType;
+    let merger: MetaGroupWrapperNode;
+    let mergeFails: boolean;
+    let incomplete: Sinon.SinonSpy;
+    /** This holds the poll's response for each config namespace, as wire items. */
+    let fetched: Partial<Record<SnodeNamespaces, { messages: Array<unknown> }>>;
+
+    const item = (hash: string, data: Uint8Array) => ({
+      hash,
+      data: fromArrayBufferToBase64(data),
+      timestamp: storedAt,
+      expiration: 2e12,
+    });
+
+    beforeEach(async () => {
+      const adminKeys = await TestUtils.generateUserKeyPairs();
+      const created = new UserGroupsWrapperNode(
+        adminKeys.ed25519KeyPair.privateKey,
+        null
+      ).createGroup();
+      groupPk = created.pubkeyHex;
+      const wrapper = (secretKey: Uint8Array, pubkeyHex: string) =>
+        new MetaGroupWrapperNode({
+          groupEd25519Pubkey: toFixedUint8ArrayOfLength(
+            HexString.fromHexString(pubkeyHex.slice(2)),
+            32
+          ).buffer,
+          groupEd25519Secretkey: secretKey,
+          metaDumped: null,
+          userEd25519Secretkey: toFixedUint8ArrayOfLength(adminKeys.ed25519KeyPair.privateKey, 64)
+            .buffer,
+        });
+
+      // This admin writes the group's configs. It pushes a full rekey and the info and members it
+      // encrypts under that key, then issues a supplemental against that key.
+      const author = wrapper(created.secretKey!, groupPk);
+      // only the name is set, which is all the info config needs to have something to push
+      author.infoSet({ name: 'g' } as any);
+      author.keyRekey();
+      const pushed = author.push();
+      const rekey = pushed.groupKeys!.data;
+      author.loadKeyMessage('rekeyhash', rekey, storedAt);
+      const supplemental = (
+        author as unknown as { generateSupplementKeys: (members: Array<PubkeyType>) => Uint8Array }
+      ).generateSupplementKeys([TestUtils.generateFakePubKeyStr()]);
+
+      // libSession rejects each of the next four messages for a different reason. The first is
+      // not a keys message at all, the second is a dict whose nonce has the wrong type, the third
+      // is a rekey whose signature has been altered, and the fourth is another group's rekey.
+      const notEncoded = new Uint8Array([1, 2, 3, 4]);
+      // the nonce is an integer where libSession expects a string
+      const wrongType = new TextEncoder().encode('d1:#i5ee');
+      const badSignature = Uint8Array.from(rekey);
+      // one byte of the signature changes, so it no longer verifies
+      badSignature[badSignature.length - 2] = (badSignature[badSignature.length - 2] + 1) % 256;
+      const otherGroup = new UserGroupsWrapperNode(
+        adminKeys.ed25519KeyPair.privateKey,
+        null
+      ).createGroup();
+      const otherAuthor = wrapper(otherGroup.secretKey!, otherGroup.pubkeyHex);
+      otherAuthor.keyRekey();
+      const otherGroupRekey = otherAuthor.push().groupKeys!.data;
+
+      fetched = {
+        [SnodeNamespaces.ClosedGroupKeys]: {
+          messages: [
+            item('rekeyhash', rekey),
+            item('notencodedhash', notEncoded),
+            item('wrongtypehash', wrongType),
+            item('badsignaturehash', badSignature),
+            item('othergrouphash', otherGroupRekey),
+            item('supplementhash', supplemental),
+          ],
+        },
+        [SnodeNamespaces.ClosedGroupInfo]: {
+          messages: [item('infohash', pushed.groupInfo!.data[0])],
+        },
+        [SnodeNamespaces.ClosedGroupMembers]: {
+          messages: [item('memberhash', pushed.groupMember!.data[0])],
+        },
+      };
+
+      // This wrapper stands for a member's device, which holds none of these messages yet.
+      merger = wrapper(created.secretKey!, groupPk);
+      mergeFails = false;
+      const group = { pubkeyHex: groupPk, secretKey: null, authData: new Uint8Array(100) };
+      const answers: Record<string, unknown> = {
+        activeHashes: [],
+        activeHashesByConfig: { groupInfo: [], groupMember: [], groupKeys: [] },
+        activeKeyMessages: {},
+        needsPush: false,
+        infoGet: { isDestroyed: false },
+        memberGetAllPendingRemovals: [],
+        memberGet: null,
+        keysAdmin: false,
+        memberGetAll: [],
+        keyGetAll: [],
+        getGroup: group,
+      };
+      (libsessionWorker.callLibSessionWorker as unknown as Sinon.SinonStub).callsFake(
+        async ([, fn, arg]: any) => {
+          if (fn !== 'metaMerge') {
+            return answers[fn];
+          }
+          if (mergeFails) {
+            throw new Error('the worker is gone');
+          }
+          return merger.metaMerge(arg);
+        }
+      );
+      (
+        libsessionWorker.UserGroupsWrapperActions.getAllGroups as unknown as Sinon.SinonStub
+      ).resolves([group]);
+      Sinon.stub(SnodePool, 'getFreshSwarmFor').resolves(generateFakeSnodes(5));
+      Sinon.stub(GroupSync, 'queueNewJobIfNeeded').resolves();
+      retrieveStub.callsFake(swarmAnswering(fetched));
+      incomplete = Sinon.spy(ConfigRecovery, 'markMergeIncompleteForSwarm');
+    });
+
+    it('loads every other message, saves the dump, and keeps recovery on', async () => {
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+
+      const active = merger.activeHashesByConfig();
+      expect(active.groupKeys, 'the keys before and after the rejected ones').to.have.members([
+        'rekeyhash',
+        'supplementhash',
+      ]);
+      expect(active.groupInfo, 'the info merged after the keys').to.be.deep.eq(['infohash']);
+      expect(active.groupMember, 'and the members after that').to.be.deep.eq(['memberhash']);
+      expect(
+        (LibSessionUtil.saveDumpsToDb as unknown as Sinon.SinonStub).calledWith(groupPk),
+        'the dump is saved'
+      ).to.be.true;
+      expect(incomplete.called, 'a rejected keys message is not an incomplete merge').to.be.false;
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(groupPk)).to.be.true;
+    });
+
+    it('a merge that fails for any other reason still withdraws recovery', async () => {
+      mergeFails = true;
+
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+
+      expect(incomplete.calledOnceWith(groupPk)).to.be.true;
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(groupPk)).to.be.false;
     });
   });
 

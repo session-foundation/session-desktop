@@ -204,6 +204,11 @@ async function handleMetaMergeResults(groupPk: GroupPubkeyType) {
  * groupInfo or groupMember message it could not merge is simply not counted. So the count is
  * compared, as on the user path. metaMerge counts every keys message it is given, so this cannot
  * see a keys message that loaded nothing.
+ *
+ * A keys message that libSession rejects does not make the merge incomplete. Any member can store
+ * one, and it never becomes an active hash, so it cannot mislead detection. The wrapper's merge
+ * skips it, still loads the other keys, info and members messages, and counts it with the rest.
+ * Any other failure still throws and is reported as an incomplete merge.
  */
 async function handleGroupSharedConfigMessages(
   groupConfigMessages: Array<RetrieveMessageItemWithNamespace>,
