@@ -1,7 +1,7 @@
 /* eslint-disable no-await-in-loop */
 import AbortController from 'abort-controller';
 import { GroupPubkeyType, PubkeyType } from 'libsession_util_nodejs';
-import { chunk, isEmpty, isFinite, isPlainObject } from 'lodash';
+import { chunk, isEmpty, isFinite, isPlainObject, isString } from 'lodash';
 import { UserUtils } from '../../utils';
 import type { ConfigWrapperUser } from '../../../webworker/workers/browser/libsession_worker_functions';
 import {
@@ -862,13 +862,19 @@ async function restoreGroupConfigs(
     activeHashes: Array<string>;
   };
 
+  // This maps each keys store to the hash of the message it stores again, so that the hash the
+  // storage server returns can replace it.
+  const keysHashStored = new Map<StoreGroupKeysSubRequest, string>();
+
   const restores: Array<GroupRestore> = configs.map((config): GroupRestore => {
     if (config === 'groupKeys') {
       return {
         config,
-        stores: Object.values(keyMessages).map(
-          encryptedData => new StoreGroupKeysSubRequest({ ...storeArgs, encryptedData })
-        ),
+        stores: Object.entries(keyMessages).map(([hash, encryptedData]) => {
+          const store = new StoreGroupKeysSubRequest({ ...storeArgs, encryptedData });
+          keysHashStored.set(store, hash);
+          return store;
+        }),
         // a keys message supersedes nothing, so there is never anything to prune here
         obsoleteHashes: [] as Array<string>,
         activeHashes: Object.keys(keyMessages),
@@ -894,6 +900,7 @@ async function restoreGroupConfigs(
   }
 
   const landed = new Map<StoreGroupConfigSubRequestForRecovery, boolean>();
+  let keysHashReplaced = false;
 
   const sendBatch = async (batch: Array<GroupSubRequestForRecovery>) => {
     const controller = new AbortController();
@@ -925,6 +932,46 @@ async function restoreGroupConfigs(
         landed.set(request, result[i].code === 200);
       }
     });
+
+    // libSession has to be told the hash the storage server returned for each keys message stored
+    // again. The two are normally the same. If they differ and libSession is not told, it keeps
+    // the old hash as active, every expiry check reports it missing, and the same bytes are stored
+    // again each time. A store that returned no hash leaves libSession as it was.
+    //
+    // The hash read is the one the answering node put at the top of its response, which is the
+    // one every other store on Desktop records. The response also lists the hash each node of the
+    // swarm derived, and those differ only when the nodes derive hashes differently, as they would
+    // while the storage servers change how they do it. No one hash is then right for every node.
+    // Whichever is chosen, the nodes that derive the other one report it missing, and the next
+    // expiry check stores the bytes again and replaces the hash again, so reading the other nodes'
+    // hashes would not make this settle any sooner.
+    for (let i = 0; i < batch.length; i++) {
+      const request = batch[i];
+      const storedHash =
+        request instanceof StoreGroupKeysSubRequest ? keysHashStored.get(request) : undefined;
+      const returnedHash = result[i].body?.hash;
+      if (
+        storedHash !== undefined &&
+        result[i].code === 200 &&
+        isString(returnedHash) &&
+        !isEmpty(returnedHash)
+      ) {
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          const replaced = await MetaGroupWrapperActions.keysReplaceMessageHash(
+            groupPk,
+            storedHash,
+            returnedHash
+          );
+          keysHashReplaced = keysHashReplaced || replaced;
+        } catch (e) {
+          // The store itself landed, and a failure here must not make it look as though it did not.
+          window.log.warn(
+            `ConfigRecovery: could not record the returned keys hash for ${ed25519Str(groupPk)}: ${e.message}`
+          );
+        }
+      }
+    }
 
     return result.every(m => m.code === 200) ? 'ok' : 'failed';
   };
@@ -992,8 +1039,9 @@ async function restoreGroupConfigs(
     }
   }
 
-  if (fullyLanded.length) {
-    // pushForRecovery mutated the wrapper (it drained the obsolete hashes), so that has to persist
+  if (fullyLanded.length || keysHashReplaced) {
+    // pushForRecovery mutated the wrapper (it drained the obsolete hashes), so that has to persist.
+    // A replaced keys hash has to persist as well, including when other stores failed.
     await LibSessionUtil.saveDumpsToDb(groupPk);
   }
 

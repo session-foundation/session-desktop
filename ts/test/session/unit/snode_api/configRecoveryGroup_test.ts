@@ -290,6 +290,103 @@ describe('ConfigRecovery (groups)', () => {
     );
   });
 
+  describe('the hash the storage server returns for a re-stored keys message', () => {
+    function replaceStub() {
+      return MetaGroupWrapperActions.keysReplaceMessageHash as unknown as Sinon.SinonStub;
+    }
+
+    /**
+     * Two keys messages are missing, and each store's answer depends on the first byte it stores.
+     */
+    function twoKeysMessagesAnswering(answer: (firstByte: number) => object) {
+      stubGroup({
+        keysHashes: [KEYS_HASH, 'supplemental1'],
+        retainedKeyMessages: {
+          [KEYS_HASH]: new Uint8Array([1]),
+          supplemental1: new Uint8Array([2]),
+        },
+      });
+      detectMissing([KEYS_HASH, 'supplemental1']);
+      ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+      sendStub.callsFake(async ({ sortedSubRequests }: any) =>
+        sortedSubRequests.map((r: StoreGroupKeysSubRequest) => answer(r.encryptedData[0]))
+      );
+    }
+
+    it('is given to libSession in place of the hash that was stored, and persisted', async () => {
+      stubGroup({ retainedKeyMessages: { [KEYS_HASH]: new Uint8Array([9]) } });
+      detectMissing([KEYS_HASH]);
+      ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+      replaceStub().resolves(true);
+      const save = LibSessionUtil.saveDumpsToDb as unknown as Sinon.SinonStub;
+
+      expect(await ConfigRecovery.recoverIfNeeded(groupPk), 'PREMISE: the keys went back').to.be
+        .true;
+
+      expect(replaceStub().args).to.be.deep.eq([[groupPk, KEYS_HASH, 'newhash']]);
+      expect(save.calledAfter(replaceStub()), 'and the dump is saved after it').to.be.true;
+    });
+
+    it('is paired with the message whose store returned it', async () => {
+      twoKeysMessagesAnswering(firstByte => ({
+        code: 200,
+        body: { hash: `returned${firstByte}` },
+      }));
+
+      await ConfigRecovery.recoverIfNeeded(groupPk);
+
+      expect(replaceStub().args).to.have.deep.members([
+        [groupPk, KEYS_HASH, 'returned1'],
+        [groupPk, 'supplemental1', 'returned2'],
+      ]);
+    });
+
+    it('is not given when the store returned no hash', async () => {
+      twoKeysMessagesAnswering(firstByte =>
+        firstByte === 1 ? { code: 200, body: {} } : { code: 200, body: { hash: '' } }
+      );
+
+      expect(await ConfigRecovery.recoverIfNeeded(groupPk), 'PREMISE: both stores landed').to.be
+        .true;
+      expect(replaceStub().called).to.be.false;
+    });
+
+    it('is not given for a store that failed', async () => {
+      twoKeysMessagesAnswering(() => ({ code: 500, body: { hash: 'newhash' } }));
+
+      await ConfigRecovery.recoverIfNeeded(groupPk);
+
+      expect(keysStoresSent().length, 'PREMISE: both stores were sent').to.be.eq(2);
+      expect(replaceStub().called).to.be.false;
+    });
+
+    it('is persisted even when another store in the round failed', async () => {
+      // Nothing landed in full here, so the save made for a config that landed does not happen,
+      // and the replaced hash would be lost with the process.
+      twoKeysMessagesAnswering(firstByte =>
+        firstByte === 1 ? { code: 200, body: { hash: 'returned1' } } : { code: 500, body: {} }
+      );
+      replaceStub().resolves(true);
+      const save = LibSessionUtil.saveDumpsToDb as unknown as Sinon.SinonStub;
+
+      expect(await ConfigRecovery.recoverIfNeeded(groupPk), 'PREMISE: not a full repair').to.be
+        .false;
+
+      expect(replaceStub().args, 'PREMISE').to.be.deep.eq([[groupPk, KEYS_HASH, 'returned1']]);
+      expect(save.calledWith(groupPk)).to.be.true;
+    });
+
+    it('a failure to record it does not make the store look unsent', async () => {
+      stubGroup({ retainedKeyMessages: { [KEYS_HASH]: new Uint8Array([9]) } });
+      detectMissing([KEYS_HASH]);
+      ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+      replaceStub().rejects(new Error('worker gone'));
+
+      expect(await ConfigRecovery.recoverIfNeeded(groupPk)).to.be.true;
+      expect(replaceStub().calledOnce, 'PREMISE: it was tried').to.be.true;
+    });
+  });
+
   it('the device holds NO GroupKeys hashes at all, so no keys question was asked', async () => {
     // Distinct from every keys hash going missing: there, the keys hashes exist and are gone.
     // Here we never had any, so a missing groupInfo hash must still be recovered normally rather
@@ -1003,6 +1100,42 @@ describe('ConfigRecovery (groups)', () => {
         real.metaMerge(args)
       );
     }
+
+    it('a keys message stored again under a new hash is tracked under that hash', async () => {
+      const { wrapper, rekey, secretKey } = await realGroup();
+      const member = wrapper();
+      member.loadKeyMessage('storedhash', rekey, storedAt);
+      expect(
+        Object.keys(member.activeKeyMessages()),
+        'PREMISE: its bytes are retained'
+      ).to.be.deep.eq(['storedhash']);
+      routeKeysCallsTo(member);
+      Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').callsFake(async () =>
+        member.activeHashesByConfig()
+      );
+      Sinon.stub(MetaGroupWrapperActions, 'needsPush').resolves(false);
+      Sinon.stub(UserGroupsWrapperActions, 'getGroup').resolves({
+        pubkeyHex: groupPk,
+        secretKey,
+        authData: null,
+        kicked: false,
+        destroyed: false,
+      } as any);
+      Sinon.stub(ConvoHub, 'use').returns({ get: () => undefined } as any);
+      sendStub.callsFake(async ({ sortedSubRequests }: any) =>
+        sortedSubRequests.map(() => ({ code: 200, body: { hash: 'returnedhash' } }))
+      );
+      detectMissing(['storedhash']);
+      ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+
+      expect(await ConfigRecovery.recoverIfNeeded(groupPk), 'PREMISE: the keys went back').to.be
+        .true;
+
+      expect(member.activeHashesByConfig().groupKeys).to.be.deep.eq(['returnedhash']);
+      expect(Object.keys(member.activeKeyMessages()), 'with its bytes').to.be.deep.eq([
+        'returnedhash',
+      ]);
+    });
 
     it('the backfill loads a keys message that follows one libSession rejects', async () => {
       const { wrapper, rekey } = await realGroup();
