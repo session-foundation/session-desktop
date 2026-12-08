@@ -31,9 +31,6 @@ function hitRateLimit(): boolean {
 }
 
 /**
- * Retrieves the original message of a reaction
- */
-/**
  * The emoji of a reaction is used as a key of the `reacts` object of a message.
  * A string that resolves to an inherited property of that object (`__proto__`, `constructor`,
  * `toString`...) is never an emoji, and using it as a key would read or write that inherited
@@ -43,6 +40,9 @@ function canBeUsedAsReactionKey(emoji: string) {
   return !(emoji in Object.prototype);
 }
 
+/**
+ * Retrieves the original message of a reaction
+ */
 const getMessageByReaction = async (
   reaction: SignalService.DataMessage.IReaction,
   openGroupConversationId?: string
