@@ -57,3 +57,36 @@ describe('LinkPreviews.findLinks', () => {
     expect(LinkPreviews.findLinks(odyseeUrl, odyseeUrl.length)).to.deep.equal([odyseeUrl]);
   });
 });
+
+describe('LinkPreviews.isLinkSafeToOpen', () => {
+  it('accepts http and https links', () => {
+    expect(LinkPreviews.isLinkSafeToOpen('https://example.com/path?x=1#y')).to.be.true;
+    expect(LinkPreviews.isLinkSafeToOpen('http://example.com')).to.be.true;
+    expect(LinkPreviews.isLinkSafeToOpen('HTTPS://EXAMPLE.COM')).to.be.true;
+  });
+
+  it('rejects other protocols', () => {
+    [
+      'file://example.com/share/file.txt',
+      'ftp://example.com/file.txt',
+      'mailto:someone@example.com',
+      'smb://example.com/share',
+      'data:text/html,example',
+      'session://example',
+    ].forEach(href => {
+      expect(LinkPreviews.isLinkSafeToOpen(href), href).to.be.false;
+    });
+  });
+
+  it('rejects links without a protocol and things that are not urls', () => {
+    [
+      '//example.com/share/file.txt',
+      'example.com/path',
+      '\\\\example.com\\share',
+      'not a url',
+      '',
+    ].forEach(href => {
+      expect(LinkPreviews.isLinkSafeToOpen(href), href).to.be.false;
+    });
+  });
+});

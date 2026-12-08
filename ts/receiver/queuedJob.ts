@@ -99,7 +99,12 @@ function handleLinkPreviews(messageBody: string, messagePreview: any, message: M
   const urls = LinkPreviews.findLinks(messageBody);
   const incomingPreview = messagePreview || [];
   const preview = incomingPreview
-    .filter((item: any) => (item.image || item.title) && urls.includes(item.url))
+    .filter(
+      (item: any) =>
+        (item.image || item.title) &&
+        urls.includes(item.url) &&
+        LinkPreviews.isLinkSafeToOpen(item.url)
+    )
     .map((p: any) => ({
       ...p,
       pending: true,
