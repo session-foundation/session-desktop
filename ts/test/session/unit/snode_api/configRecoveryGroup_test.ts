@@ -148,6 +148,10 @@ describe('ConfigRecovery (groups)', () => {
     Sinon.stub(UserUtils, 'getOurPubKeyStrFromCache').returns(us);
     Sinon.stub(UserUtils, 'isUsFromCache').callsFake(pk => pk === us);
     Sinon.stub(LibSessionUtil, 'saveDumpsToDb').resolves();
+    // By default libSession has dropped no keys message bytes, and a returned keys hash matches the
+    // one stored, so neither call changes anything.
+    Sinon.stub(MetaGroupWrapperActions, 'keysUnretainedHashes').resolves([]);
+    Sinon.stub(MetaGroupWrapperActions, 'keysReplaceMessageHash').resolves(false);
     sendStub = Sinon.stub(MessageSender, 'sendEncryptedDataToSnode').callsFake(
       async ({ sortedSubRequests }: any) =>
         sortedSubRequests.map(() => ({ code: 200, body: { hash: 'newhash' } })) as any
@@ -920,6 +924,7 @@ describe('ConfigRecovery (groups)', () => {
       Sinon.restore();
       TestUtils.stubWindowLog();
       Sinon.stub(LibSessionUtil, 'saveDumpsToDb').resolves();
+      Sinon.stub(MetaGroupWrapperActions, 'keysUnretainedHashes').resolves([]);
       ConfigRecovery.setNowForTesting(() => Date.now() + 2 * 60 * 60 * 1000);
       stubBackfill({ retained: { [KEYS_HASH]: new Uint8Array([1]) } });
 

@@ -81,6 +81,10 @@ describe('ConfigRecovery force rekey', () => {
     rekeyStub = Sinon.stub(MetaGroupWrapperActions, 'keyRekey').resolves(undefined as any);
     Sinon.stub(LibSessionUtil, 'saveDumpsToDb').resolves();
     Sinon.stub(GroupSync, 'queueNewJobIfNeeded').resolves();
+    // By default libSession has dropped no keys message bytes, and a returned keys hash matches the
+    // one stored, so neither call changes anything.
+    Sinon.stub(MetaGroupWrapperActions, 'keysUnretainedHashes').resolves([]);
+    Sinon.stub(MetaGroupWrapperActions, 'keysReplaceMessageHash').resolves(false);
   });
 
   afterEach(() => {
@@ -780,6 +784,45 @@ describe('ConfigRecovery force rekey', () => {
         at(t0 + 3 * HOUR);
         expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('barred');
         expect(batchStub.callCount, 'nor after a restart').to.be.eq(fetches);
+      });
+
+      it('a hash whose bytes libSession dropped is never fetched, and never counted as a failure', async () => {
+        stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' }, { admin: false });
+        (MetaGroupWrapperActions.keysUnretainedHashes as Sinon.SinonStub).resolves([keysHash]);
+
+        at(t0);
+        await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+        at(t0 + HOUR);
+        await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
+
+        expect(batchStub.called, 'no fetch for it').to.be.false;
+        expect(ConfigRecovery.givenUpKeysHashesForTesting(groupPk)).to.be.deep.eq([]);
+        expect(stored, 'and no failure recorded for it').to.be.deep.eq({});
+      });
+
+      it('a dropped hash stays out of the record while a hash we lack is given up on', async () => {
+        const droppedHash = 'droppedhash';
+        stubSwarm({ nodeA: 'empty', nodeB: 'empty', nodeC: 'empty' }, { admin: false });
+        (MetaGroupWrapperActions.activeHashesByConfig as Sinon.SinonStub).resolves({
+          groupInfo: [],
+          groupMember: [],
+          groupKeys: [keysHash, droppedHash],
+        });
+        (MetaGroupWrapperActions.keysUnretainedHashes as Sinon.SinonStub).resolves([droppedHash]);
+
+        at(t0);
+        expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'PREMISE').to.be.eq(
+          'failed'
+        );
+        at(t0 + HOUR);
+        expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk), 'PREMISE').to.be.eq(
+          'failed'
+        );
+
+        expect(ConfigRecovery.givenUpKeysHashesForTesting(groupPk)).to.be.deep.eq([keysHash]);
+        expect(JSON.stringify(stored), 'the dropped hash is in no record').to.not.include(
+          droppedHash
+        );
       });
 
       it('two failures less than a bar apart do not give up', async () => {

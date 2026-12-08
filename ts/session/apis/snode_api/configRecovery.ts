@@ -1296,12 +1296,17 @@ async function forgetGroup(groupPk: GroupPubkeyType) {
  * `activeHashesByConfig().groupKeys` names every keys message still active; `activeKeyMessages()`
  * returns only the ones whose bytes libSession retained. A hash in the first and not the second is
  * a message that is still on the swarm and that we could not put back if it ever expired.
+ *
+ * A hash whose bytes libSession dropped under its retention rules is left out. Fetching that
+ * message again would gain nothing, because libSession would drop the bytes again, so such a hash
+ * never starts a fetch and never counts as a failed one.
  */
 async function keysHashesWeLackBytesFor(groupPk: GroupPubkeyType) {
   const byConfig = await MetaGroupWrapperActions.activeHashesByConfig(groupPk);
   const retained = await MetaGroupWrapperActions.activeKeyMessages(groupPk);
+  const unretained = new Set(await MetaGroupWrapperActions.keysUnretainedHashes(groupPk));
 
-  return byConfig.groupKeys.filter(hash => !(hash in retained));
+  return byConfig.groupKeys.filter(hash => !(hash in retained) && !unretained.has(hash));
 }
 
 /**

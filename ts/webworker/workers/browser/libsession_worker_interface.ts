@@ -654,6 +654,21 @@ export const MetaGroupWrapperActions: MetaGroupWrapperActionsCalls = {
     callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'activeKeyMessages']) as Promise<
       ReturnType<MetaGroupWrapperActionsCalls['activeKeyMessages']>
     >,
+  keysReplaceMessageHash: async (
+    groupPk: GroupPubkeyType,
+    storedHash: string,
+    returnedHash: string
+  ) =>
+    callLibSessionWorker([
+      `MetaGroupConfig-${groupPk}`,
+      'keysReplaceMessageHash',
+      storedHash,
+      returnedHash,
+    ]) as Promise<ReturnType<MetaGroupWrapperActionsCalls['keysReplaceMessageHash']>>,
+  keysUnretainedHashes: async (groupPk: GroupPubkeyType) =>
+    callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'keysUnretainedHashes']) as Promise<
+      ReturnType<MetaGroupWrapperActionsCalls['keysUnretainedHashes']>
+    >,
   loadKeyMessage: async (
     groupPk: GroupPubkeyType,
     hash: string,
