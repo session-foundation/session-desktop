@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import styled from 'styled-components';
 import { SessionToastContainer } from '../SessionToastContainer';
 import { CallInFullScreenContainer } from '../calling/CallInFullScreenContainer';
@@ -51,9 +51,15 @@ export const LeftPane = () => {
   const conversationListCollapsed = useConversationListCollapsed();
   const leftOverlayModeType = useLeftOverlayModeType();
 
-  // an overlay (new message, create group...) lives in the list: show it again when one opens
+  const previousLeftOverlayModeType = useRef(leftOverlayModeType);
+
+  // an overlay (new message, create group...) lives in the list: show it again when one opens,
+  // but only then, so that the list can still be collapsed while an overlay stays open
   useEffect(() => {
-    if (leftOverlayModeType && conversationListCollapsed) {
+    const overlayJustOpened =
+      !!leftOverlayModeType && leftOverlayModeType !== previousLeftOverlayModeType.current;
+    previousLeftOverlayModeType.current = leftOverlayModeType;
+    if (overlayJustOpened && conversationListCollapsed) {
       void setConversationListCollapsed(false);
     }
   }, [leftOverlayModeType, conversationListCollapsed]);
