@@ -1398,35 +1398,6 @@ async function keysMessagesFromNode(groupPk: GroupPubkeyType, node: Snode) {
 }
 
 /**
- * Merges a node's keys messages one at a time, so that a message libSession rejects does not stop
- * the others from loading.
- *
- * The wrapper's merge loads keys messages in order and throws at the first one libSession rejects,
- * so merging them in one call would leave every later message unloaded. A rejected message is
- * logged and skipped. The node that returned it still counts as having answered. Whether the
- * hashes we lack are now held is judged afterwards from what libSession retains.
- */
-async function mergeKeysMessagesOneByOne(
-  groupPk: GroupPubkeyType,
-  keysMessages: Array<{ data: Uint8Array; hash: string; timestampMs: number }>
-) {
-  for (let i = 0; i < keysMessages.length; i++) {
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      await MetaGroupWrapperActions.metaMerge(groupPk, {
-        groupInfo: [],
-        groupKeys: [keysMessages[i]],
-        groupMember: [],
-      });
-    } catch (e) {
-      window.log.info(
-        `ConfigRecovery: keys backfill for ${ed25519Str(groupPk)}: libSession rejected keys message ${keysMessages[i].hash}: ${e.message}`
-      );
-    }
-  }
-}
-
-/**
  * - `captured`: we hold bytes for every active keys hash the backfill has not given up on.
  * - `failed`: every node of the swarm answered and none gave us bytes for a keys hash we lack.
  *   The only outcome the rekey may act on.
@@ -1495,8 +1466,15 @@ async function backfillGroupKeys(
         continue;
       }
 
+      // The wrapper's merge skips a keys message that libSession rejects and still loads the rest,
+      // so the node that returned it still counts as having answered. Any other failure throws and
+      // ends this attempt as inconclusive, because it says nothing about what the swarm holds.
       // eslint-disable-next-line no-await-in-loop
-      await mergeKeysMessagesOneByOne(groupPk, keysMessages);
+      await MetaGroupWrapperActions.metaMerge(groupPk, {
+        groupInfo: [],
+        groupKeys: keysMessages,
+        groupMember: [],
+      });
 
       // The merge alone is not enough, and the difference is invisible in-process. Retention lives
       // in the config DUMP, so bytes captured by a merge that never persists die with the process:

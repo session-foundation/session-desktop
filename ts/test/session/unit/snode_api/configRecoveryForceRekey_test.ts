@@ -406,12 +406,23 @@ describe('ConfigRecovery force rekey', () => {
      * This names a keys message libSession rejects, such as one whose signature does not verify.
      */
     const rejectedHash = 'rejectedhash';
+    /**
+     * This names a keys message whose merge fails for a reason other than libSession rejecting it.
+     */
+    const failingHash = 'failinghash';
 
     /**
      * `rejected` holds only a message libSession rejects, and `rejected-then-message` holds that
-     * message followed by the one we lack, in that order.
+     * message followed by the one we lack, in that order. `merge-fails` holds a message whose merge
+     * fails for another reason.
      */
-    type NodeAnswer = 'empty' | 'has-message' | 'timeout' | 'rejected' | 'rejected-then-message';
+    type NodeAnswer =
+      | 'empty'
+      | 'has-message'
+      | 'timeout'
+      | 'rejected'
+      | 'rejected-then-message'
+      | 'merge-fails';
 
     function answer(kind: NodeAnswer) {
       if (kind === 'timeout') {
@@ -428,6 +439,7 @@ describe('ConfigRecovery force rekey', () => {
         'has-message': [item(keysHash)],
         rejected: [item(rejectedHash)],
         'rejected-then-message': [item(rejectedHash), item(keysHash)],
+        'merge-fails': [item(failingHash)],
       }[kind];
       return [{ code: 200, body: { messages, more: false, t: 1_700_000_000_000 } }];
     }
@@ -450,13 +462,13 @@ describe('ConfigRecovery force rekey', () => {
         async (): Promise<Record<string, Uint8Array>> =>
           merged ? { [keysHash]: new Uint8Array([1, 2, 3]) } : {}
       );
-      // As in the wrapper, the messages load in order and the first one libSession rejects throws,
-      // which leaves every later message in the same call unloaded.
+      // As in the wrapper, a keys message libSession rejects is skipped and counted, the messages
+      // after it still load, and any other failure throws.
       Sinon.stub(MetaGroupWrapperActions, 'metaMerge').callsFake(async (_pk, args) => {
         const keys = args.groupKeys ?? [];
         for (let i = 0; i < keys.length; i++) {
-          if (keys[i].hash === rejectedHash) {
-            throw new Error('Key message signature verification failed');
+          if (keys[i].hash === failingHash) {
+            throw new Error('the merge itself failed');
           }
           merged = merged || keys[i].hash === keysHash;
         }
@@ -651,6 +663,18 @@ describe('ConfigRecovery force rekey', () => {
       expect(await lastOutcome()).to.be.eq('failed');
       expect(did, 'and the rekey may act on it').to.be.true;
       expect(rekeyStub.callCount).to.be.eq(1);
+    });
+
+    it('a merge that fails for another reason ends the attempt inconclusive', async () => {
+      // A failure of the merge itself says nothing about what the swarm holds, so it must never let
+      // the attempt end as failed and authorise a rekey.
+      stubSwarm({ nodeA: 'merge-fails', nodeB: 'empty', nodeC: 'empty' });
+
+      const did = await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+      expect(await lastOutcome()).to.be.eq('inconclusive');
+      expect(did).to.be.false;
+      expect(rekeyStub.called).to.be.false;
     });
 
     it('a partial capture is inconclusive, and barred', async () => {

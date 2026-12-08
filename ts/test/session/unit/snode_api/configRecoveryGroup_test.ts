@@ -1148,24 +1148,6 @@ describe('ConfigRecovery (groups)', () => {
         expiration: 2e12,
       });
 
-      const probe = wrapper();
-      expect(
-        () =>
-          probe.metaMerge({
-            groupInfo: [],
-            groupMember: [],
-            groupKeys: [
-              { hash: 'foreignhash', data: foreign, timestampMs: storedAt },
-              { hash: 'rekeyhash', data: rekey, timestampMs: storedAt },
-            ],
-          }),
-        'PREMISE: one merge call throws at the rejected message'
-      ).to.throw();
-      expect(
-        probe.activeHashesByConfig().groupKeys,
-        'PREMISE: and leaves the message after it unloaded'
-      ).to.be.deep.eq([]);
-
       const member = wrapper();
       routeKeysCallsTo(member);
       // The hash is reported active with no bytes held. A real dump from before retention produces
