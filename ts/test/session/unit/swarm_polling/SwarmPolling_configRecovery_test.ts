@@ -935,7 +935,8 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
         },
       };
 
-      // This wrapper stands for a member's device, which holds none of these messages yet.
+      // This wrapper stands for another of the admin's devices, which holds none of these messages
+      // yet. It holds the group's secret key, so it reads the rekey as an admin does.
       merger = wrapper(created.secretKey!, groupPk);
       mergeFails = false;
       const group = { pubkeyHex: groupPk, secretKey: null, authData: new Uint8Array(100) };
