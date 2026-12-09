@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { isEmpty } from 'lodash';
+import styled from 'styled-components';
 
 import {
   PanelButtonGroup,
@@ -43,6 +44,19 @@ function StrengthCriteria(opts: { isMet: boolean } & WithTrArgs) {
     </Flex>
   );
 }
+
+/** English only for now: goes through Crowdin before this is released, then becomes a token. */
+const passwordForgetWarning =
+  "If you forget this password, it can't be reset. You'd have to clear this device and load your account again with your recovery password, and the messages and attachments on this device would be deleted.";
+
+const StyledForgetWarning = styled.div`
+  display: flex;
+  align-items: flex-start;
+  gap: var(--margins-sm);
+  color: var(--warning-color);
+  font-size: var(--font-size-sm);
+  line-height: 1.3;
+`;
 
 function showError(error: string | null) {
   if (!error) {
@@ -333,6 +347,16 @@ export function EditPasswordSettingsPage(modalState: {
             />
           )}
         </Flex>
+        {!isRemove && (
+          <StyledForgetWarning data-testid="password-forget-warning">
+            <LucideIcon
+              unicode={LUCIDE_ICONS_UNICODE.TRIANGLE_ALERT}
+              iconSize="small"
+              iconColor="var(--warning-color)"
+            />
+            <span>{passwordForgetWarning}</span>
+          </StyledForgetWarning>
+        )}
       </PanelButtonGroup>
 
       {!isRemove && (

@@ -223,7 +223,9 @@ const SessionPasswordPromptInner = () => {
           <ModalDescription
             dataTestId="modal-description"
             localizerProps={{
-              token: 'clearDeviceDescription',
+              // Says what is lost and that only the recovery password gets the account back, as the
+              // mobile clients do when their database can't be opened.
+              token: 'databaseErrorClearDeviceWarning',
             }}
           />
         ) : (

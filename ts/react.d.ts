@@ -448,6 +448,7 @@ declare module 'react' {
     | 'contact-status'
     | 'version-warning'
     | 'reveal-recovery-phrase'
+    | 'password-forget-warning'
     | 'confirm-nickname'
     | 'context-menu-item'
     | 'your-qr-code'
