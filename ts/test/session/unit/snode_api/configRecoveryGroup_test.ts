@@ -1173,6 +1173,109 @@ describe('ConfigRecovery (groups)', () => {
       expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('captured');
       expect(Object.keys(member.activeKeyMessages())).to.be.deep.eq(['rekeyhash']);
     });
+
+    it('a keys hash libSession stops listing as unretained is backfilled on the next attempt', async () => {
+      const adminKeys = await TestUtils.generateUserKeyPairs();
+      const memberKeys = await TestUtils.generateUserKeyPairs();
+      const created = new UserGroupsWrapperNode(
+        adminKeys.ed25519KeyPair.privateKey,
+        null
+      ).createGroup();
+      const wrapperFor = (groupSecretKey: Uint8Array | null, userSecretKey: Uint8Array) =>
+        new MetaGroupWrapperNode({
+          groupEd25519Pubkey: toFixedUint8ArrayOfLength(
+            HexString.fromHexString(created.pubkeyHex.slice(2)),
+            32
+          ).buffer,
+          groupEd25519Secretkey: groupSecretKey,
+          metaDumped: null,
+          userEd25519Secretkey: toFixedUint8ArrayOfLength(userSecretKey, 64).buffer,
+        });
+      const keysItem = (hash: string, data: Uint8Array) => ({
+        hash,
+        data: fromArrayBufferToBase64(data),
+        timestamp: storedAt,
+        expiration: 2e12,
+      });
+
+      // The admin makes this device's user a member, so both of its rekeys carry a key for it.
+      // It then issues a supplemental against the second rekey for another member only.
+      const author = wrapperFor(created.secretKey!, adminKeys.ed25519KeyPair.privateKey);
+      author.memberConstructAndSet(memberKeys.x25519KeyPair.pubkeyHex);
+      author.keyRekey();
+      const firstRekey = author.push().groupKeys!.data;
+      author.loadKeyMessage('firstrekeyhash', firstRekey, storedAt);
+      author.keyRekey();
+      const secondRekey = author.push().groupKeys!.data;
+      author.loadKeyMessage('secondrekeyhash', secondRekey, storedAt);
+      const supplemental = (
+        author as unknown as { generateSupplementKeys: (members: Array<PubkeyType>) => Uint8Array }
+      ).generateSupplementKeys([TestUtils.generateFakePubKeyStr()]);
+
+      // This device is the member. An ordinary poll has loaded the first rekey and then the
+      // supplemental, whose generation is above the newest key the device holds.
+      const member = wrapperFor(null, memberKeys.ed25519KeyPair.privateKey);
+      member.loadKeyMessage('firstrekeyhash', firstRekey, storedAt);
+      member.loadKeyMessage('supplementhash', supplemental, storedAt);
+      expect(
+        member.keysUnretainedHashes(),
+        'PREMISE: libSession lists the supplemental as unretained'
+      ).to.be.deep.eq(['supplementhash']);
+
+      routeKeysCallsTo(member);
+      Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').callsFake(async () =>
+        member.activeHashesByConfig()
+      );
+      const swarm = [{ pubkey_ed25519: 'ed', ip: '1', port: 1 }] as any;
+      Sinon.stub(SnodePool, 'getSwarmFor').resolves(swarm);
+      Sinon.stub(SnodePool, 'getFreshSwarmFor').resolves(swarm);
+      const retrieveStub = Sinon.stub(SnodeAPIRetrieve, 'retrieveNextMessagesNoRetries').resolves([
+        {
+          code: 200,
+          namespace: SnodeNamespaces.ClosedGroupKeys,
+          messages: {
+            messages: [
+              keysItem('firstrekeyhash', firstRekey),
+              keysItem('supplementhash', supplemental),
+              keysItem('secondrekeyhash', secondRekey),
+            ],
+          },
+        },
+      ] as any);
+
+      expect(
+        await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk),
+        'a listed hash leaves nothing to fetch'
+      ).to.be.eq('captured');
+      expect(retrieveStub.called, 'so nothing is fetched while it is listed').to.be.false;
+
+      // A later ordinary poll loads the second rekey, which carries this device's key for the
+      // supplemental's generation, and the poll's cursor moves past both messages.
+      member.loadKeyMessage('secondrekeyhash', secondRekey, storedAt);
+      expect(
+        member.keysUnretainedHashes(),
+        'PREMISE: libSession no longer lists the supplemental'
+      ).to.be.deep.eq([]);
+      expect(
+        member.activeKeyMessages(),
+        'PREMISE: and still holds no bytes for it'
+      ).to.not.have.property('supplementhash');
+      // The poll saved its dump, so libSession has no dump pending.
+      member.metaDump();
+      const save = LibSessionUtil.saveDumpsToDb as unknown as Sinon.SinonStub;
+      save.resetHistory();
+
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('captured');
+      expect(retrieveStub.calledOnce, 'the next attempt fetches').to.be.true;
+      expect(retrieveStub.firstCall.args[2], 'the keys namespace, with no cursor').to.be.deep.eq([
+        { lastHash: '', namespace: SnodeNamespaces.ClosedGroupKeys },
+      ]);
+      expect(member.activeKeyMessages(), 'the bytes are captured').to.have.property(
+        'supplementhash'
+      );
+      expect(member.needsDump(), 'libSession flags a dump').to.be.true;
+      expect(save.calledWith(groupPk), 'and the dump is saved').to.be.true;
+    });
   });
 
   it('a group whose details could not be read is inspected again next round, and re-stored', async () => {

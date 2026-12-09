@@ -1348,6 +1348,11 @@ async function forgetGroup(groupPk: GroupPubkeyType) {
  * A hash whose bytes libSession dropped under its retention rules is left out. Fetching that
  * message again would gain nothing, because libSession would drop the bytes again, so such a hash
  * never starts a fetch and never counts as a failed one.
+ *
+ * That list is read on every call and never kept from an earlier one. A hash whose generation is
+ * above the newest key this device holds leaves the list once the device holds a key for that
+ * generation or a later one. The ordinary poll's cursor is past the message by then, so only the
+ * backfill can fetch it.
  */
 async function keysHashesWeLackBytesFor(groupPk: GroupPubkeyType) {
   const byConfig = await MetaGroupWrapperActions.activeHashesByConfig(groupPk);
@@ -1422,9 +1427,9 @@ export type KeysBackfillThisPoll = KeysBackfillOutcome | 'barred';
  * node without it says nothing about the others, and a message still held anywhere can be re-stored
  * by the ordinary recovery path once its bytes are here.
  *
- * Re-loading a keys message we already hold the key for is a no-op for KEY STATE (insert_key
- * early-returns) but NOT for RETENTION: that early-return path still stores the bytes and flags a
- * dump. So this is cheap and safe against a group whose keys are perfectly healthy.
+ * Re-loading a keys message we already hold the key for changes no key state. libSession still
+ * retains the message's bytes if it lacks them, and flags a dump only when what it retains has
+ * changed. So this is cheap and safe against a group whose keys are perfectly healthy.
  *
  * @param lackingAtStart the hashes this attempt is for: those we lack bytes for, less `skipped`
  * @param skipped hashes given up on, which do not count against `captured`
