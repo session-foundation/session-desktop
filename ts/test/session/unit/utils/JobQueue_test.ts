@@ -31,17 +31,21 @@ describe('JobQueue', () => {
         [30, 2],
       ];
       const queue = new JobQueue();
+      const events: Array<string> = [];
       const mapper = async ([value, ms]: Array<number>): Promise<number> =>
         queue.addWithId(uuid(), async () => {
+          events.push(`start ${value}`);
           await TestUtils.timeout(ms);
+          events.push(`end ${value}`);
 
           return value;
         });
 
-      const start = Date.now();
       await assert.eventually.deepEqual(Promise.all(input.map(mapper)), [10, 20, 30]);
-      const timeTaken = Date.now() - start;
-      assert.isAtLeast(timeTaken, 20, 'Queue should take at least 100ms to run.');
+      // A job only starts once the previous one is done. The shortest job is added last, so it
+      // would end first if the jobs overlapped. Measuring the total duration instead is unreliable:
+      // a timer can fire a millisecond early.
+      assert.deepEqual(events, ['start 10', 'end 10', 'start 20', 'end 20', 'start 30', 'end 30']);
     });
 
     it('should return the result of the job', async () => {
