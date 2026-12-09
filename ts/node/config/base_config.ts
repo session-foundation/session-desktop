@@ -1,4 +1,4 @@
-import { readFileSync, unlinkSync, writeFileSync } from 'fs';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 
 const ENCODING = 'utf8';
 
@@ -36,12 +36,25 @@ export function start(
     return cachedValue[keyPath];
   }
 
-  function set(keyPath: string, value: ValueType) {
-    cachedValue[keyPath] = value;
+  function save() {
     console.log(`config/set: Saving ${name} config to disk`);
     const text = JSON.stringify(cachedValue, null, '  ');
-    writeFileSync(targetPath, text, ENCODING);
+    // Written aside then renamed over, so the file is never left half written: it holds the
+    // database key.
+    const tmpPath = `${targetPath}.tmp`;
+    writeFileSync(tmpPath, text, ENCODING);
+    renameSync(tmpPath, targetPath);
     console.log(`config/set: Saved ${name} config to disk`);
+  }
+
+  function set(keyPath: string, value: ValueType) {
+    cachedValue[keyPath] = value;
+    save();
+  }
+
+  function unset(keyPath: string) {
+    delete cachedValue[keyPath];
+    save();
   }
 
   function remove() {
@@ -53,6 +66,7 @@ export function start(
   return {
     set,
     get,
+    unset,
     remove,
   };
 }
