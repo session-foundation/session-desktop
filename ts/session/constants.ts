@@ -75,6 +75,7 @@ export const ZOOM_FACTOR = {
 
 // User Interface
 export const CONVERSATION = {
+  // Number of messages the media gallery loads per page, for each of its tabs
   DEFAULT_MEDIA_FETCH_COUNT: 50,
   DEFAULT_DOCUMENTS_FETCH_COUNT: 100,
   DEFAULT_MESSAGE_FETCH_COUNT: 30,

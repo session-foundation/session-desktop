@@ -461,6 +461,7 @@ declare module 'react' {
     | 'hide-password-input-toggle'
     | 'reveal-password-input-toggle'
     | 'empty-conversation'
+    | 'media-gallery-load-more'
     | 'session-error-message'
     | 'hide-input-text-toggle'
     | 'show-input-text-toggle'

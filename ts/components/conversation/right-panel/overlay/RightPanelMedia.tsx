@@ -1,20 +1,18 @@
-import { compact, flatten, isEqual } from 'lodash';
-import { useEffect, useState } from 'react';
+import { isEqual } from 'lodash';
+import { useCallback, useEffect, useState } from 'react';
 import useInterval from 'react-use/lib/useInterval';
 import { getAppDispatch } from '../../../../state/dispatch';
-
-import { Data } from '../../../../data/data';
 
 import { useIsRightPanelShowing } from '../../../../hooks/useUI';
 import { Constants } from '../../../../session';
 import { useSelectedConversationKey } from '../../../../state/selectors/selectedConversation';
-import { AttachmentTypeWithPath } from '../../../../types/Attachment';
-import { getAbsoluteAttachmentPath } from '../../../../types/MessageAttachment';
 import { Flex } from '../../../basic/Flex';
 import { SpacerLG, SpacerXL } from '../../../basic/Text';
 import { PanelButtonGroup } from '../../../buttons';
 import { MediaItemType } from '../../../lightbox/LightboxGallery';
 import { MediaGallery } from '../../media-gallery/MediaGallery';
+import { getMediaGalleryProps } from '../../media-gallery/getMediaGalleryProps';
+import { nextLimit } from '../../media-gallery/mediaGalleryPagination';
 import { Header, HeaderTitle, StyledScrollContainer } from './components';
 import { closeRightPanel } from '../../../../state/ducks/conversations';
 import { useConversationUsernameWithFallback } from '../../../../hooks/useParamSelector';
@@ -22,80 +20,28 @@ import { PubKey } from '../../../../session/types';
 import { useKeyboardShortcut } from '../../../../hooks/useKeyboardShortcut';
 import { KbdShortcut } from '../../../../util/keyboardShortcuts';
 
-async function getMediaGalleryProps(conversationId: string): Promise<{
-  documents: Array<MediaItemType>;
-  media: Array<MediaItemType>;
-}> {
-  // We fetch more documents than media as they don’t require to be loaded
-  // into memory right away. Revisit this once we have infinite scrolling:
-  const rawMedia = await Data.getMessagesWithVisualMediaAttachments(
-    conversationId,
-    Constants.CONVERSATION.DEFAULT_MEDIA_FETCH_COUNT
-  );
-  const rawDocuments = await Data.getMessagesWithFileAttachments(
-    conversationId,
-    Constants.CONVERSATION.DEFAULT_DOCUMENTS_FETCH_COUNT
-  );
+const MEDIA_PAGE_SIZE = Constants.CONVERSATION.DEFAULT_MEDIA_FETCH_COUNT;
+const DOCUMENTS_PAGE_SIZE = Constants.CONVERSATION.DEFAULT_DOCUMENTS_FETCH_COUNT;
 
-  const media = flatten(
-    rawMedia.map(attributes => {
-      const { attachments, source, id, timestamp, serverTimestamp, received_at } = attributes;
+/** How many messages of each kind the gallery asks for. They grow by a page when the end of a list is reached. */
+type Limits = { media: number; documents: number };
 
-      return (attachments || [])
-        .filter(
-          (attachment: AttachmentTypeWithPath) =>
-            attachment.thumbnail && !attachment.pending && !attachment.error
-        )
-        .map((attachment: AttachmentTypeWithPath, index: number) => {
-          const { thumbnail } = attachment;
+/** The limits used by the last fetch that completed, and whether it found older messages. */
+type Loaded = Limits & { hasMoreMedia: boolean; hasMoreDocuments: boolean };
 
-          const mediaItem: MediaItemType = {
-            objectURL: getAbsoluteAttachmentPath(attachment.path),
-            thumbnailObjectUrl: thumbnail ? getAbsoluteAttachmentPath(thumbnail.path) : undefined,
-            contentType: attachment.contentType || '',
-            index,
-            messageTimestamp: timestamp || serverTimestamp || received_at || 0,
-            messageSender: source,
-            messageId: id,
-            attachment,
-          };
-
-          return mediaItem;
-        });
-    })
-  );
-
-  // Unlike visual media, only one non-image attachment is supported
-  const documents = rawDocuments.map(attributes => {
-    // this is to not fail if the attachment is invalid (could be a Long Attachment type which is not supported)
-    if (!attributes.attachments?.length) {
-      // window?.log?.info(
-      //   'Got a message with an empty list of attachment. Skipping...'
-      // );
-      return null;
-    }
-    const attachment = attributes.attachments[0];
-    const { source, id, timestamp, serverTimestamp, received_at } = attributes;
-
-    return {
-      contentType: attachment.contentType,
-      index: 0,
-      attachment,
-      messageTimestamp: timestamp || serverTimestamp || received_at || 0,
-      messageSender: source,
-      messageId: id,
-    };
-  });
-
-  return {
-    media,
-    documents: compact(documents), // remove null
-  };
-}
+const firstPage: Limits = { media: MEDIA_PAGE_SIZE, documents: DOCUMENTS_PAGE_SIZE };
+const nothingLoaded: Loaded = {
+  media: 0,
+  documents: 0,
+  hasMoreMedia: false,
+  hasMoreDocuments: false,
+};
 
 export const RightPanelMedia = () => {
   const [documents, setDocuments] = useState<Array<MediaItemType>>([]);
   const [media, setMedia] = useState<Array<MediaItemType>>([]);
+  const [limits, setLimits] = useState<Limits>(firstPage);
+  const [loaded, setLoaded] = useState<Loaded>(nothingLoaded);
   const dispatch = getAppDispatch();
 
   const selectedConvoKey = useSelectedConversationKey();
@@ -111,13 +57,22 @@ export const RightPanelMedia = () => {
     handler: closePanelCb,
   });
 
+  // another conversation, or the panel opened again, starts from the first page
+  useEffect(() => {
+    setLimits(firstPage);
+    setLoaded(nothingLoaded);
+  }, [isShowing, selectedConvoKey]);
+
   useEffect(() => {
     let isCancelled = false;
 
     const loadDocumentsOrMedia = async () => {
       try {
         if (isShowing && selectedConvoKey) {
-          const results = await getMediaGalleryProps(selectedConvoKey);
+          const results = await getMediaGalleryProps(selectedConvoKey, {
+            mediaLimit: limits.media,
+            documentsLimit: limits.documents,
+          });
 
           if (!isCancelled) {
             if (!isEqual(documents, results.documents)) {
@@ -127,6 +82,13 @@ export const RightPanelMedia = () => {
             if (!isEqual(media, results.media)) {
               setMedia(results.media);
             }
+
+            const nowLoaded: Loaded = {
+              ...limits,
+              hasMoreMedia: results.hasMoreMedia,
+              hasMoreDocuments: results.hasMoreDocuments,
+            };
+            setLoaded(previous => (isEqual(previous, nowLoaded) ? previous : nowLoaded));
           }
         }
       } catch (error) {
@@ -141,17 +103,46 @@ export const RightPanelMedia = () => {
     return () => {
       isCancelled = true;
     };
-  }, [documents, isShowing, media, selectedConvoKey]);
+  }, [documents, isShowing, limits, media, selectedConvoKey]);
 
   useInterval(async () => {
     if (isShowing && selectedConvoKey) {
-      const results = await getMediaGalleryProps(selectedConvoKey);
+      const results = await getMediaGalleryProps(selectedConvoKey, {
+        mediaLimit: limits.media,
+        documentsLimit: limits.documents,
+      });
       if (results.documents.length !== documents.length || results.media.length !== media.length) {
         setDocuments(results.documents);
         setMedia(results.media);
       }
     }
   }, 10000);
+
+  // Both callbacks get a new identity each time a fetch completes. The gallery relies on it to ask
+  // again when the end of the list is still visible after a page was added.
+  const loadMoreMedia = useCallback(() => {
+    setLimits(current => {
+      const next = nextLimit({
+        requested: current.media,
+        loaded: loaded.media,
+        hasMore: loaded.hasMoreMedia,
+        pageSize: MEDIA_PAGE_SIZE,
+      });
+      return next === current.media ? current : { ...current, media: next };
+    });
+  }, [loaded.hasMoreMedia, loaded.media]);
+
+  const loadMoreDocuments = useCallback(() => {
+    setLimits(current => {
+      const next = nextLimit({
+        requested: current.documents,
+        loaded: loaded.documents,
+        hasMore: loaded.hasMoreDocuments,
+        pageSize: DOCUMENTS_PAGE_SIZE,
+      });
+      return next === current.documents ? current : { ...current, documents: next };
+    });
+  }, [loaded.documents, loaded.hasMoreDocuments]);
 
   if (!selectedConvoKey) {
     return null;
@@ -168,7 +159,14 @@ export const RightPanelMedia = () => {
           <HeaderTitle>{displayName || PubKey.shorten(selectedConvoKey)}</HeaderTitle>
         </Header>
         <PanelButtonGroup style={{ margin: '0 var(--margins-lg)' }} isSidePanel={true}>
-          <MediaGallery documents={documents} media={media} />
+          <MediaGallery
+            documents={documents}
+            media={media}
+            hasMoreMedia={loaded.hasMoreMedia}
+            hasMoreDocuments={loaded.hasMoreDocuments}
+            onLoadMoreMedia={loadMoreMedia}
+            onLoadMoreDocuments={loadMoreDocuments}
+          />
         </PanelButtonGroup>
         <SpacerLG />
         <SpacerXL />
