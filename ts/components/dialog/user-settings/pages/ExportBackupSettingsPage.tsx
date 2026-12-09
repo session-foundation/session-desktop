@@ -32,9 +32,10 @@ const copy = {
   saved: 'Backup saved to:',
 };
 
-const StyledDesktopOnly = styled.span`
-  display: block;
-  margin-top: var(--margins-sm);
+const StyledDesktopOnly = styled.p`
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.4;
   color: var(--warning-color);
 `;
 
@@ -116,11 +117,11 @@ export function ExportBackupSettingsPage(modalState: UserSettingsModalState) {
         <PanelButtonTextWithSubText
           label={copy.heading}
           subTextLabel={copy.description}
-          extraSubTextNode={<StyledDesktopOnly>{copy.desktopOnly}</StyledDesktopOnly>}
           textDataTestId="invalid-data-testid"
           subTextDataTestId="invalid-data-testid"
         />
         <Flex $container={true} $flexDirection="column" $flexGap="var(--margins-sm)">
+          <StyledDesktopOnly>{copy.desktopOnly}</StyledDesktopOnly>
           <SimpleSessionInput
             type="password"
             padding="var(--margins-sm) var(--margins-md)"
