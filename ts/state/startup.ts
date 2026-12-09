@@ -170,6 +170,7 @@ export const doAppStartUp = async () => {
         SettingsKey.dismissedRecoveryPhrasePrompt,
         false
       ),
+      viewedRecoveryPassword: Storage.getBoolOr(SettingsKey.viewedRecoveryPassword, false),
       hideMessageRequests: Storage.getBoolOr(SettingsKey.hideMessageRequests, false),
       hasGiphyIntegrationEnabled: Storage.getBoolOr(SettingsKey.hasGiphyIntegrationEnabled, false),
     })

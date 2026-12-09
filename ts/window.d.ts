@@ -30,6 +30,7 @@ declare global {
     onTryPassword: (pw: string) => Promise<void>; // only set on the main window
     restart: () => void;
     getSeedNodeList: () => Array<string> | undefined;
+    isDatabaseKeySealed: () => boolean;
     setPassword: (
       newPassword: string | null,
       oldPassword: string | null
