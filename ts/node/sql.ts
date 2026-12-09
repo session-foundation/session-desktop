@@ -1,6 +1,5 @@
 /* eslint-disable no-restricted-syntax */
 import { type Database, type StatementParameters } from '@signalapp/sqlcipher';
-import { app, clipboard, dialog, Notification } from 'electron';
 import fs from 'fs';
 import path from 'path';
 
@@ -28,7 +27,6 @@ import {
 
 import { GroupPubkeyType } from 'libsession_util_nodejs';
 import { ConversationAttributes } from '../models/conversationAttributes';
-import { redactAll } from '../util/privacy';
 import {
   analyzeQuery,
   arrayStrToJson,
@@ -101,7 +99,6 @@ import {
   isInstanceInitialized,
 } from './sqlInstance';
 import { OpenGroupV2Room } from '../data/types';
-import { tr } from '../localization/localeTools';
 import { getFileCreationTimestampMs } from './fs_utility';
 import { isDebugMode } from '../shared/env_vars';
 import { DBVacuumManager } from './dbVacuumManager';
@@ -180,23 +177,11 @@ function _initializePaths(configDir: string) {
   databaseFilePath = path.join(dbDir, 'db.sqlite');
 }
 
-function showFailedToStart() {
-  const notification = new Notification({
-    title: 'Session failed to start',
-    body: 'Please start from terminal and open a github issue',
-  });
-  notification.show();
-}
-
-async function initializeSql({
-  configDir,
-  key,
-  passwordAttempt,
-}: {
-  configDir: string;
-  key: string;
-  passwordAttempt: boolean;
-}) {
+/**
+ * Opens, migrates and checks the database. Throws if any of that fails, having closed it again: the
+ * caller decides what to tell the user, which differs for a password attempt and a startup.
+ */
+async function initializeSql({ configDir, key }: { configDir: string; key: string }) {
   console.info('initializeSql sql node');
   if (isInstanceInitialized()) {
     throw new Error('Cannot initialize more than once!');
@@ -259,32 +244,24 @@ async function initializeSql({
     } catch (e) {
       // nothing to do
     }
-    console.error('error', error);
-    if (passwordAttempt) {
-      throw error;
+    try {
+      if (isInstanceInitialized()) {
+        closeDbInstance();
+      } else {
+        db?.close();
+      }
+    } catch (e) {
+      // nothing to do
     }
-    console.log('Database startup error:', error.stack);
-    const button = await dialog.showMessageBox({
-      buttons: [tr('errorCopyAndQuit'), tr('clearDataAll')],
-      defaultId: 0,
-      detail: redactAll(error.stack),
-      message: tr('errorDatabase'),
-      noLink: true,
-      type: 'error',
-    });
-
-    if (button.response === 0) {
-      clipboard.writeText(`Database startup error:\n\n${redactAll(error.stack)}`);
-    } else {
-      closeDbInstance();
-      showFailedToStart();
-    }
-
-    app.exit(1);
-    return false;
+    console.error('Database startup error:', error);
+    throw error;
   }
 
   return true;
+}
+
+function databaseExists(configDir: string) {
+  return fs.existsSync(path.join(configDir, 'sql', 'db.sqlite'));
 }
 
 function removeDB(configDir: string | null = null) {
@@ -2679,6 +2656,7 @@ export function close() {
 
 export const sqlNode = {
   initializeSql,
+  databaseExists,
   close,
   removeDB,
   setSQLPassword,
