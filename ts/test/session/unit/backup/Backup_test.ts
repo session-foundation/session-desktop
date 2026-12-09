@@ -1,0 +1,149 @@
+import { expect } from 'chai';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  BACKUP_MANIFEST,
+  BackupError,
+  installBackup,
+  readBackup,
+  writeBackup,
+  type BackupManifest,
+} from '../../../../node/backup';
+
+const NOW = new Date(2026, 11, 10, 9, 30, 0);
+
+async function expectBackupError(promise: Promise<unknown>, reason: BackupError['reason']) {
+  try {
+    await promise;
+  } catch (e) {
+    expect(e).to.be.instanceOf(BackupError);
+    expect((e as BackupError).reason).to.eq(reason);
+    return;
+  }
+  expect.fail(`expected a ${reason} BackupError`);
+}
+
+describe('backup', () => {
+  let root: string;
+  let userData: string;
+  let destination: string;
+
+  function makeBackup(overrides: Partial<Parameters<typeof writeBackup>[0]> = {}) {
+    return writeBackup({
+      destination,
+      userDataPath: userData,
+      appVersion: '1.18.5',
+      schemaVersion: 58,
+      exportDatabase: file => writeFileSync(file, 'encrypted database'),
+      now: NOW,
+      ...overrides,
+    });
+  }
+
+  function editManifest(folder: string, edit: (m: BackupManifest) => void) {
+    const file = path.join(folder, BACKUP_MANIFEST);
+    const manifest = JSON.parse(readFileSync(file, 'utf8'));
+    edit(manifest);
+    writeFileSync(file, JSON.stringify(manifest));
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(os.tmpdir(), 'session-backup-test-'));
+    userData = path.join(root, 'userData');
+    destination = path.join(root, 'backups');
+    mkdirSync(path.join(userData, 'attachments.noindex', 'ab'), { recursive: true });
+    writeFileSync(path.join(userData, 'attachments.noindex', 'ab', 'abcd'), 'encrypted attachment');
+    mkdirSync(destination);
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('writes a dated folder with the database, attachments and a manifest', async () => {
+    const folder = await makeBackup();
+
+    expect(path.basename(folder)).to.eq('Session Backup 2026-12-10 09-30-00');
+    const manifest = await readBackup({ folder, schemaVersion: 58 });
+    expect(manifest.appVersion).to.eq('1.18.5');
+    expect(manifest.files.map(f => f.path).sort()).to.deep.eq([
+      'attachments.noindex/ab/abcd',
+      'sql/db.sqlite',
+    ]);
+  });
+
+  it('restores the database and attachments over what was there', async () => {
+    const folder = await makeBackup();
+    const other = path.join(root, 'other');
+    mkdirSync(path.join(other, 'sql'), { recursive: true });
+    writeFileSync(path.join(other, 'sql', 'db.sqlite'), 'onboarding database');
+    writeFileSync(path.join(other, 'sql', 'db.sqlite-wal'), 'onboarding wal');
+    mkdirSync(path.join(other, 'attachments.noindex'));
+    writeFileSync(path.join(other, 'attachments.noindex', 'stale'), 'stale');
+
+    await installBackup({ folder, userDataPath: other });
+
+    expect(readFileSync(path.join(other, 'sql', 'db.sqlite'), 'utf8')).to.eq('encrypted database');
+    expect(existsSync(path.join(other, 'sql', 'db.sqlite-wal'))).to.eq(false);
+    expect(readdirSync(path.join(other, 'attachments.noindex'))).to.deep.eq(['ab']);
+  });
+
+  it('leaves nothing behind when the export fails', async () => {
+    try {
+      await makeBackup({
+        exportDatabase: () => {
+          throw new Error('disk full');
+        },
+      });
+      expect.fail('expected the export to fail');
+    } catch (e) {
+      expect((e as Error).message).to.eq('disk full');
+    }
+    expect(readdirSync(destination)).to.deep.eq([]);
+  });
+
+  it('rejects a folder that is not a backup', async () => {
+    await expectBackupError(readBackup({ folder: userData, schemaVersion: 58 }), 'not-a-backup');
+  });
+
+  it('rejects an unfinished backup', async () => {
+    const folder = await makeBackup();
+    rmSync(path.join(folder, BACKUP_MANIFEST));
+    await expectBackupError(readBackup({ folder, schemaVersion: 58 }), 'incomplete');
+  });
+
+  it('rejects a backup with a missing file', async () => {
+    const folder = await makeBackup();
+    rmSync(path.join(folder, 'attachments.noindex', 'ab', 'abcd'));
+    await expectBackupError(readBackup({ folder, schemaVersion: 58 }), 'incomplete');
+  });
+
+  it('rejects a backup with a changed file', async () => {
+    const folder = await makeBackup();
+    writeFileSync(path.join(folder, 'sql', 'db.sqlite'), 'encrypted databasE');
+    await expectBackupError(readBackup({ folder, schemaVersion: 58 }), 'damaged');
+  });
+
+  it('rejects a backup from a newer database version', async () => {
+    const folder = await makeBackup({ schemaVersion: 59 });
+    await expectBackupError(readBackup({ folder, schemaVersion: 58 }), 'newer-version');
+  });
+
+  it('never reads outside the backup folder', async () => {
+    const folder = await makeBackup();
+    editManifest(folder, m => {
+      m.files.push({ path: '../../outside', size: 0, sha256: '' });
+    });
+    await expectBackupError(readBackup({ folder, schemaVersion: 58 }), 'damaged');
+  });
+});

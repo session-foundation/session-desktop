@@ -43,6 +43,9 @@ export function useUserSettingsTitle(page: UserSettingsModalState | undefined) {
         : page.passwordAction === 'change'
           ? tr('passwordChange')
           : tr('passwordSet');
+    case 'export-backup':
+      // English only for now: goes through Crowdin before release.
+      return 'Export Backup';
     case 'pro':
     case 'proNonOriginating':
       return '';
@@ -76,6 +79,7 @@ export function useUserSettingsCloseAction(props: UserSettingsModalState) {
     case 'preferences':
     case 'blocked-contacts':
     case 'password':
+    case 'export-backup':
     case 'network':
     case 'pro':
     case 'proNonOriginating':
@@ -113,6 +117,7 @@ export function useUserSettingsBackAction(modalState: UserSettingsModalState) {
       settingsPageToDisplayOnBack = 'conversations';
       break;
     case 'password':
+    case 'export-backup':
       settingsPageToDisplayOnBack = 'privacy';
       break;
     case 'message-requests':

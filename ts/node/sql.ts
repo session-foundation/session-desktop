@@ -1,5 +1,5 @@
 /* eslint-disable no-restricted-syntax */
-import { type Database, type StatementParameters } from '@signalapp/sqlcipher';
+import SQL, { type Database, type StatementParameters } from '@signalapp/sqlcipher';
 import fs from 'fs';
 import path from 'path';
 
@@ -156,15 +156,65 @@ function openAndSetUpSQLCipher(filePath: string, { key }: { key: string }) {
   return openAndMigrateDatabase(filePath, key);
 }
 
+/**
+ * How a key or password is given to SQLCipher: a password (anything not all hex) has a key derived
+ * from it, a hex string is the key itself. Keying a database any other way won't open it.
+ */
+function sqlKeyValue(key: string) {
+  const deriveKey = HEX_KEY.test(key);
+  return deriveKey ? `'${key}'` : `"x'${key}'"`;
+}
+
 function setSQLPassword(password: string) {
   if (!assertGlobalInstance()) {
     throw new Error('setSQLPassword: db is not initialized');
   }
 
-  // If the password isn't hex then we need to derive a key from it
-  const deriveKey = HEX_KEY.test(password);
-  const value = deriveKey ? `'${password}'` : `"x'${password}'"`;
-  assertGlobalInstance().pragma(`rekey = ${value}`);
+  assertGlobalInstance().pragma(`rekey = ${sqlKeyValue(password)}`);
+}
+
+/** The open database's migration version. */
+function getSchemaVersion() {
+  const row = assertGlobalInstance()
+    .prepare('SELECT MAX(version) AS version FROM loki_schema;')
+    .get<{ version?: number }>();
+  return row?.version ?? 0;
+}
+
+/**
+ * Writes an encrypted copy of the open database to `file`, keyed with `password` exactly as the
+ * database itself is, so the copy opens with the same password. Safe while the app is running: it
+ * reads through the open connection, so it sees one consistent state.
+ */
+function exportDatabaseWithPassword(file: string, password: string) {
+  const db = assertGlobalInstance();
+  const userVersion = db.pragma('user_version', { simple: true });
+  const autoVacuum = db.pragma('auto_vacuum', { simple: true });
+  db.prepare(`ATTACH DATABASE $file AS backup KEY ${sqlKeyValue(password)};`).run({ file });
+  try {
+    // Set before any table exists, or it can't change.
+    db.pragma(`backup.auto_vacuum = ${Number(autoVacuum)}`);
+    db.prepare("SELECT sqlcipher_export('backup');").get();
+    // Not copied by sqlcipher_export, and the migrations rely on it.
+    db.pragma(`backup.user_version = ${Number(userVersion)}`);
+  } finally {
+    db.exec('DETACH DATABASE backup;');
+  }
+}
+
+/** Whether `password` opens the database at `file`, without changing it. */
+function canOpenDatabaseWithPassword(file: string, password: string) {
+  let db: Database | undefined;
+  try {
+    db = new SQL(file);
+    db.pragma(`key = ${sqlKeyValue(password)}`);
+    db.prepare('SELECT count(*) FROM sqlite_master;').get();
+    return true;
+  } catch (e) {
+    return false;
+  } finally {
+    db?.close();
+  }
 }
 
 let databaseFilePath: string | undefined;
@@ -2679,6 +2729,9 @@ export const sqlNode = {
   close,
   removeDB,
   setSQLPassword,
+  getSchemaVersion,
+  exportDatabaseWithPassword,
+  canOpenDatabaseWithPassword,
   getDBCreationTimestampMs,
 
   getPasswordHash,

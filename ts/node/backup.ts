@@ -1,0 +1,245 @@
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync } from 'node:fs';
+import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+/**
+ * A backup is a plain folder, not an archive: the database is encrypted (with the app password)
+ * and so are the attachments, so compressing would save next to nothing, and a folder can be
+ * copied, checked and resumed with ordinary tools.
+ *
+ *   Session Backup <date>/
+ *     manifest.json            written last: a folder without it is an unfinished backup
+ *     sql/db.sqlite            the database, encrypted with the app password
+ *     attachments.noindex/     the attachments, encrypted with a key kept in the database
+ */
+export const BACKUP_MANIFEST = 'manifest.json';
+export const BACKUP_FORMAT = 1;
+const DATABASE_FILE = path.join('sql', 'db.sqlite');
+const ATTACHMENTS_FOLDER = 'attachments.noindex';
+
+export type BackupFile = { path: string; size: number; sha256: string };
+
+export type BackupManifest = {
+  format: typeof BACKUP_FORMAT;
+  createdAt: string;
+  appVersion: string;
+  /** The database's migration version: a backup from a newer app can't be opened by an older one. */
+  schemaVersion: number;
+  files: Array<BackupFile>;
+};
+
+export type BackupErrorReason = 'not-a-backup' | 'incomplete' | 'newer-version' | 'damaged';
+
+export class BackupError extends Error {
+  public readonly reason: BackupErrorReason;
+
+  constructor(reason: BackupErrorReason, message: string) {
+    super(message);
+    this.name = 'BackupError';
+    this.reason = reason;
+  }
+}
+
+/** Paths in the manifest always use `/`, so a backup made on Windows reads on macOS and back. */
+function toManifestPath(relative: string) {
+  return relative.split(path.sep).join('/');
+}
+
+function fromManifestPath(manifestPath: string) {
+  const relative = path.normalize(manifestPath.split('/').join(path.sep));
+  // A manifest is read from wherever the user points us: never follow it out of the folder.
+  if (path.isAbsolute(relative) || relative.split(path.sep).includes('..')) {
+    throw new BackupError('damaged', `Unexpected path in the backup: ${manifestPath}`);
+  }
+  return relative;
+}
+
+async function sha256Of(file: string) {
+  const hash = createHash('sha256');
+  await new Promise<void>((resolve, reject) => {
+    createReadStream(file)
+      .on('data', chunk => hash.update(chunk))
+      .on('error', reject)
+      .on('end', () => resolve());
+  });
+  return hash.digest('hex');
+}
+
+async function listFiles(root: string, relative = ''): Promise<Array<string>> {
+  const entries = await readdir(path.join(root, relative), { withFileTypes: true });
+  const files: Array<string> = [];
+  for (const entry of entries) {
+    const child = path.join(relative, entry.name);
+    if (entry.isDirectory()) {
+      // eslint-disable-next-line no-await-in-loop
+      files.push(...(await listFiles(root, child)));
+    } else if (entry.isFile()) {
+      files.push(child);
+    }
+  }
+  return files;
+}
+
+function backupFolderName(now: Date) {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+  return `Session Backup ${date} ${time}`;
+}
+
+/**
+ * Writes a backup into a new folder inside `destination`, and returns that folder. Nothing is left
+ * behind if it fails part way.
+ */
+export async function writeBackup({
+  destination,
+  userDataPath,
+  appVersion,
+  schemaVersion,
+  exportDatabase,
+  now = new Date(),
+}: {
+  destination: string;
+  userDataPath: string;
+  appVersion: string;
+  schemaVersion: number;
+  /** Writes an encrypted copy of the open database to this path. */
+  exportDatabase: (file: string) => void | Promise<void>;
+  now?: Date;
+}): Promise<string> {
+  const folder = path.join(destination, backupFolderName(now));
+  if (existsSync(folder)) {
+    throw new Error(`A backup already exists at ${folder}`);
+  }
+  // Build it under a temporary name, so an interrupted backup never looks like a finished one.
+  const building = `${folder}.partial`;
+  await rm(building, { recursive: true, force: true });
+  try {
+    await mkdir(path.join(building, 'sql'), { recursive: true });
+    await exportDatabase(path.join(building, DATABASE_FILE));
+
+    const attachments = path.join(userDataPath, ATTACHMENTS_FOLDER);
+    if (existsSync(attachments)) {
+      await cp(attachments, path.join(building, ATTACHMENTS_FOLDER), { recursive: true });
+    }
+
+    const files: Array<BackupFile> = [];
+    for (const relative of await listFiles(building)) {
+      const file = path.join(building, relative);
+      // eslint-disable-next-line no-await-in-loop
+      const [{ size }, sha256] = await Promise.all([stat(file), sha256Of(file)]);
+      files.push({ path: toManifestPath(relative), size, sha256 });
+    }
+    const manifest: BackupManifest = {
+      format: BACKUP_FORMAT,
+      createdAt: now.toISOString(),
+      appVersion,
+      schemaVersion,
+      files,
+    };
+    await writeFile(path.join(building, BACKUP_MANIFEST), JSON.stringify(manifest, null, 2));
+    await rename(building, folder);
+    return folder;
+  } catch (e) {
+    await rm(building, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+function parseManifest(raw: string): BackupManifest {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(raw);
+  } catch (e) {
+    throw new BackupError('damaged', 'The backup manifest is not valid JSON');
+  }
+  const m = manifest as Partial<BackupManifest>;
+  if (
+    !m ||
+    typeof m.format !== 'number' ||
+    typeof m.schemaVersion !== 'number' ||
+    typeof m.createdAt !== 'string' ||
+    typeof m.appVersion !== 'string' ||
+    !Array.isArray(m.files)
+  ) {
+    throw new BackupError('damaged', 'The backup manifest is missing fields');
+  }
+  if (m.format > BACKUP_FORMAT) {
+    throw new BackupError('newer-version', `Backup format ${m.format} is newer than this app`);
+  }
+  return m as BackupManifest;
+}
+
+/**
+ * Checks a folder is a complete, undamaged backup this app can open, and returns its manifest.
+ * Every file is checked against its size and checksum.
+ */
+export async function readBackup({
+  folder,
+  schemaVersion,
+}: {
+  folder: string;
+  /** This app's database migration version. */
+  schemaVersion: number;
+}): Promise<BackupManifest> {
+  const manifestFile = path.join(folder, BACKUP_MANIFEST);
+  if (!existsSync(manifestFile)) {
+    throw new BackupError(
+      existsSync(path.join(folder, DATABASE_FILE)) ? 'incomplete' : 'not-a-backup',
+      `No ${BACKUP_MANIFEST} in ${folder}`
+    );
+  }
+  const manifest = parseManifest(await readFile(manifestFile, 'utf8'));
+  if (manifest.schemaVersion > schemaVersion) {
+    throw new BackupError(
+      'newer-version',
+      `The backup is from a newer version of Session (${manifest.appVersion})`
+    );
+  }
+  if (!manifest.files.some(f => f.path === toManifestPath(DATABASE_FILE))) {
+    throw new BackupError('damaged', 'The backup has no database');
+  }
+  for (const entry of manifest.files) {
+    const file = path.join(folder, fromManifestPath(entry.path));
+    if (!existsSync(file)) {
+      throw new BackupError('incomplete', `Missing from the backup: ${entry.path}`);
+    }
+    // eslint-disable-next-line no-await-in-loop
+    const { size } = await stat(file);
+    // eslint-disable-next-line no-await-in-loop
+    if (size !== entry.size || (await sha256Of(file)) !== entry.sha256) {
+      throw new BackupError('damaged', `Changed since the backup was made: ${entry.path}`);
+    }
+  }
+  return manifest;
+}
+
+export function backupDatabasePath(folder: string) {
+  return path.join(folder, DATABASE_FILE);
+}
+
+/**
+ * Replaces this device's database and attachments with the backup's. The database must already be
+ * closed. Config (whether a password is set, the stored key) is the caller's to update.
+ */
+export async function installBackup({
+  folder,
+  userDataPath,
+}: {
+  folder: string;
+  userDataPath: string;
+}) {
+  const database = path.join(userDataPath, DATABASE_FILE);
+  await mkdir(path.dirname(database), { recursive: true });
+  await Promise.all(
+    ['', '-wal', '-shm'].map(suffix => rm(`${database}${suffix}`, { force: true }))
+  );
+  await cp(path.join(folder, DATABASE_FILE), database);
+
+  const attachments = path.join(userDataPath, ATTACHMENTS_FOLDER);
+  await rm(attachments, { recursive: true, force: true });
+  if (existsSync(path.join(folder, ATTACHMENTS_FOLDER))) {
+    await cp(path.join(folder, ATTACHMENTS_FOLDER), attachments, { recursive: true });
+  }
+}

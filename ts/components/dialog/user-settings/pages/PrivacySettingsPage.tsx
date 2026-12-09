@@ -22,6 +22,7 @@ import {
 } from './userSettingsHooks';
 import { CallManager } from '../../../../session/utils';
 import { SessionButtonColor } from '../../../basic/SessionButton';
+import { PanelWithButtonInline } from '../../../buttons/panel/PanelWithButtonInline';
 import {
   useHasGiphyIntegrationEnabled,
   useHasLinkPreviewEnabled,
@@ -132,6 +133,48 @@ function NoPasswordSubSection() {
         }}
         buttonColor={SessionButtonColor.PrimaryDark}
         buttonText={tr('set')}
+      />
+    </PanelButtonGroup>
+  );
+}
+
+/** English only for now: these go through Crowdin before this is released, then become tokens. */
+const backupCopy = {
+  label: 'Backups',
+  title: 'Export Backup',
+  description: 'Save your messages and attachments to a folder you can restore in Session Desktop.',
+  needsPassword: 'Set an app password first: a backup is locked with it.',
+  button: 'Export',
+};
+
+function BackupSubSection() {
+  const dispatch = getAppDispatch();
+  const hasPassword = Boolean(getPasswordHash());
+
+  return (
+    <PanelButtonGroup>
+      <PanelWithButtonInline
+        textElement={
+          <PanelButtonTextWithSubText
+            label={backupCopy.title}
+            subTextLabel={hasPassword ? backupCopy.description : backupCopy.needsPassword}
+            textDataTestId="export-backup-settings-text"
+            subTextDataTestId="export-backup-settings-sub-text"
+          />
+        }
+        onClick={async () => {
+          dispatch(
+            userSettingsModal(
+              hasPassword
+                ? { userSettingsPage: 'export-backup' }
+                : { userSettingsPage: 'password', passwordAction: 'set' }
+            )
+          );
+        }}
+        buttonColor={SessionButtonColor.PrimaryDark}
+        buttonText={hasPassword ? backupCopy.button : tr('passwordSet')}
+        rowDataTestId="export-backup-settings-row"
+        buttonDataTestId="export-backup-settings-button"
       />
     </PanelButtonGroup>
   );
@@ -271,6 +314,9 @@ export function PrivacySettingsPage(modalState: UserSettingsModalState) {
 
       <PanelLabelWithDescription title={{ token: 'passwords' }} />
       <PasswordSubSection />
+
+      <PanelLabelWithDescription title={{ label: backupCopy.label }} />
+      <BackupSubSection />
     </UserSettingsModalContainer>
   );
 }
