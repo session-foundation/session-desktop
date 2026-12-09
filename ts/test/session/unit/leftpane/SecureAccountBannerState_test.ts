@@ -12,6 +12,7 @@ const NOW = 1_800_000_000_000;
 
 function inputs(overrides: Partial<SecureAccountInputs> = {}): SecureAccountInputs {
   return {
+    promptUnlocked: true,
     recoveryPasswordDone: false,
     hasAppPassword: false,
     appPasswordSnoozeCount: 0,
@@ -22,6 +23,10 @@ function inputs(overrides: Partial<SecureAccountInputs> = {}): SecureAccountInpu
 }
 
 describe('secure account banner', () => {
+  it('waits, for a new account, until it has sent enough messages', () => {
+    expect(getSecureAccountPages(inputs({ promptUnlocked: false }))).to.deep.eq([]);
+  });
+
   it('shows both pages, recovery password first, when nothing is done', () => {
     expect(getSecureAccountPages(inputs())).to.deep.eq(['recovery-password', 'app-password']);
   });

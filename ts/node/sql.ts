@@ -859,6 +859,25 @@ function getMessageCount() {
   return row['count(*)'];
 }
 
+/**
+ * How many messages we have sent with a body or an attachment outside communities, counting no
+ * further than `upTo`. Control messages (group updates, timer changes...) have neither.
+ */
+function getOutgoingMessageCountOutsideCommunities(upTo: number) {
+  const row = assertGlobalInstance()
+    .prepare(
+      `SELECT count(*) FROM (
+        SELECT 1 FROM ${MESSAGES_TABLE}
+        WHERE conversationId IN (SELECT id FROM ${CONVERSATIONS_TABLE} WHERE type != 'group')
+          AND type = 'outgoing'
+          AND (hasAttachments = 1 OR (body IS NOT NULL AND body != ''))
+        LIMIT $upTo
+      );`
+    )
+    .get({ upTo });
+  return row ? (row['count(*)'] as number) : 0;
+}
+
 function saveMessage(data: MessageAttributes): string {
   return saveMessages([data])[0];
 }
@@ -2715,6 +2734,7 @@ export const sqlNode = {
   markAllAsReadByConversationNoExpiration,
   getUnreadCountByConversation,
   getMessageCountByType,
+  getOutgoingMessageCountOutsideCommunities,
 
   filterAlreadyFetchedOpengroupMessage,
   getMessagesBySenderAndSentAt,

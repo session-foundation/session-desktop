@@ -6,6 +6,11 @@ export type SecureAccountPage = 'recovery-password' | 'app-password';
 export const APP_PASSWORD_SNOOZE_MS = 30 * DURATION.DAYS;
 
 export type SecureAccountInputs = {
+  /**
+   * A new account waits until it has sent a few messages, so the banner doesn't land on someone
+   * still finding their way around. A restored account doesn't wait.
+   */
+  promptUnlocked: boolean;
   /** Viewed, hidden permanently, or entered to restore the account. */
   recoveryPasswordDone: boolean;
   hasAppPassword: boolean;
@@ -33,6 +38,9 @@ export function isAppPasswordPagePending({
  */
 export function getSecureAccountPages(inputs: SecureAccountInputs): Array<SecureAccountPage> {
   const pages: Array<SecureAccountPage> = [];
+  if (!inputs.promptUnlocked) {
+    return pages;
+  }
   if (!inputs.recoveryPasswordDone) {
     pages.push('recovery-password');
   }
