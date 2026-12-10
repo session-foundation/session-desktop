@@ -4,7 +4,7 @@ import { CallInFullScreenContainer } from '../calling/CallInFullScreenContainer'
 import { DraggableCallContainer } from '../calling/DraggableCallContainer';
 import { IncomingCallDialog } from '../calling/IncomingCallDialog';
 import { ModalContainer } from '../dialog/ModalContainer';
-import { ActionsPanel } from './ActionsPanel';
+import { ActionsPanel, conversationListElementId } from './ActionsPanel';
 import { LeftPaneMessageSection } from './LeftPaneMessageSection';
 import { useIsRtl } from '../../util/i18n/rtlSupport';
 import { useConversationListCollapsed } from '../../state/selectors/section';
@@ -22,6 +22,10 @@ const StyledLeftPane = styled.div<{ $isRtl: boolean; $collapsed: boolean }>`
   border-left: var(--default-borders);
   border-right: var(--default-borders);
   direction: ${({ $isRtl }) => ($isRtl ? 'rtl' : 'ltr')};
+
+  &:focus {
+    outline: none;
+  }
 `;
 
 const LeftPaneSection = () => {
@@ -54,7 +58,12 @@ export const LeftPane = () => {
       <SessionToastContainer />
       <ActionsPanel />
 
-      <StyledLeftPane $isRtl={isRtl} $collapsed={conversationListCollapsed}>
+      <StyledLeftPane
+        id={conversationListElementId}
+        tabIndex={-1}
+        $isRtl={isRtl}
+        $collapsed={conversationListCollapsed}
+      >
         <LeftPaneSection />
       </StyledLeftPane>
     </StyledLeftPaneSession>

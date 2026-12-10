@@ -203,6 +203,18 @@ function useToggleConversationListShortcut() {
   });
 }
 
+export const conversationListElementId = 'conversation-list';
+
+/**
+ * The button unmounts once the list is shown, so keyboard focus is moved into the list
+ * rather than dropped on the body.
+ */
+function focusConversationList() {
+  const list = document.getElementById(conversationListElementId);
+  const searchInput = list?.querySelector('input');
+  (searchInput ?? list)?.focus();
+}
+
 /**
  * Only drawn while the conversation list is collapsed: collapsing it is done with the shortcut.
  */
@@ -223,7 +235,14 @@ function ShowConversationListButton() {
       ariaLabel={tr('toggleConversationList')}
       title={tr('toggleConversationList')}
       dataTestId="show-conversation-list"
-      onClick={() => dispatch(sectionActions.setConversationListCollapsed(false))}
+      onClick={e => {
+        dispatch(sectionActions.setConversationListCollapsed(false));
+        // Enter calls onClick without an event, Space clicks with a detail of 0
+        const fromKeyboard = !e || e.detail === 0;
+        if (fromKeyboard) {
+          requestAnimationFrame(focusConversationList);
+        }
+      }}
     />
   );
 }
