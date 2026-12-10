@@ -6,6 +6,7 @@ import {
   DatabaseKeyUnavailableError,
   forgetDatabaseKey,
   getDatabaseKey,
+  peekDatabaseKey,
   type DatabaseKeyDeps,
   type KeySealer,
 } from '../../../../node/database_key';
@@ -231,6 +232,31 @@ describe('database key', () => {
       const key = createDatabaseKey(deps);
       expect(key).to.not.eq(KEY);
       expect(config.values).to.deep.eq({ encryptedKey: sealedOf(key) });
+    });
+  });
+
+  describe('a key left over with an app password', () => {
+    it('is read, sealed or in clear, without changing the config', () => {
+      config.values = { encryptedKey: sealedOf(KEY), dbHasPassword: 'true' };
+      expect(peekDatabaseKey(deps)).to.eq(KEY);
+      expect(config.values).to.deep.eq({ encryptedKey: sealedOf(KEY), dbHasPassword: 'true' });
+
+      config.values = { key: KEY };
+      expect(peekDatabaseKey(deps)).to.eq(KEY);
+      expect(config.values).to.deep.eq({ key: KEY });
+    });
+
+    it('is undefined, without throwing, when there is none or the keychain cannot give it', () => {
+      expect(peekDatabaseKey(deps)).to.eq(undefined);
+
+      config.set('encryptedKey', sealedOf(KEY));
+      sealer.failDecrypt = true;
+      expect(peekDatabaseKey(deps)).to.eq(undefined);
+
+      sealer.failDecrypt = false;
+      sealer.available = false;
+      expect(peekDatabaseKey(deps)).to.eq(undefined);
+      expect(config.values).to.deep.eq({ encryptedKey: sealedOf(KEY) });
     });
   });
 });

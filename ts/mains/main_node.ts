@@ -82,6 +82,7 @@ import {
   DatabaseKeyUnavailableError,
   forgetDatabaseKey,
   getDatabaseKey,
+  peekDatabaseKey,
   type DatabaseKeyDeps,
 } from '../node/database_key';
 import { askAfterDatabaseStartupError } from '../node/database_startup_error';
@@ -810,6 +811,10 @@ app.on('ready', async () => {
   // With an app password the password is the key, so the password window opens the database.
   const dbHasPassword = userConfig.get('dbHasPassword');
   if (dbHasPassword) {
+    if (await openDatabaseWithLeftoverKey()) {
+      await showMainWindow();
+      return;
+    }
     console.log('showing password window');
     await showPasswordWindow();
   } else {
@@ -823,16 +828,38 @@ function databaseKeyDeps(): DatabaseKeyDeps {
 }
 
 /**
+ * With an app password no key is kept, so one that is still there was left by a stop in the middle
+ * of `set-password`: removing the password stores a key before the rekey, and setting one records
+ * the password before the rekey. If that key opens the database, the rekey never happened, so the
+ * database has no password and the config is put back to match.
+ */
+async function openDatabaseWithLeftoverKey() {
+  const key = peekDatabaseKey(databaseKeyDeps());
+  if (!key || !sqlNode.databaseExists(getRealPath(app.getPath('userData')))) {
+    return false;
+  }
+  try {
+    await openDatabase(key);
+  } catch (e) {
+    // The usual case: the password opens it, and logging in forgets this key.
+    return false;
+  }
+  console.warn('The stored key opens the database: the app password was not set or removed fully');
+  sqlNode.removePasswordHash();
+  userConfig.set('dbHasPassword', false);
+  return true;
+}
+
+/**
  * Opens the database with its stored key and shows the main window, or, if the key can't be had or
  * doesn't open the database, asks the user what to do until something works or they leave.
  */
 async function openDatabaseWithStoredKey() {
   const userDataPath = getRealPath(app.getPath('userData'));
   for (;;) {
+    const databaseExists = sqlNode.databaseExists(userDataPath);
     try {
-      const key = getDatabaseKey(databaseKeyDeps(), {
-        databaseExists: sqlNode.databaseExists(userDataPath),
-      });
+      const key = getDatabaseKey(databaseKeyDeps(), { databaseExists });
       // eslint-disable-next-line no-await-in-loop
       await openDatabase(key);
       break;
@@ -841,9 +868,17 @@ async function openDatabaseWithStoredKey() {
       const choice = await askAfterDatabaseStartupError({
         error,
         canRetry: error instanceof DatabaseKeyUnavailableError,
+        // A database keyed by a password the config doesn't know about: a stop in the middle of
+        // setting the password, or of restoring a backup made with one.
+        canEnterPassword: databaseExists && !(error instanceof DatabaseKeyUnavailableError),
       });
       if (choice === 'retry') {
         continue;
+      }
+      if (choice === 'password') {
+        // eslint-disable-next-line no-await-in-loop
+        await showPasswordWindow();
+        return;
       }
       if (choice === 'clear') {
         // eslint-disable-next-line no-await-in-loop
@@ -1085,6 +1120,9 @@ ipc.on('password-window-login', async (event, passPhrase) => {
   }
   // The password opened it, so any key still stored is left over from before it was set.
   forgetDatabaseKey(databaseKeyDeps());
+  if (!userConfig.get('dbHasPassword')) {
+    userConfig.set('dbHasPassword', true);
+  }
   // Note: we don't call `password-window-login-response` on success as the ipc listener is linked to a dead object
   await showMainWindow();
 });
@@ -1209,11 +1247,21 @@ ipc.on('set-password', async (event, passPhrase, oldPhrase) => {
       userConfig.set('dbHasPassword', false);
       sendResponse(undefined);
     } else {
-      sqlNode.setSQLPassword(passPhrase);
+      // Recorded before the rekey, so a stop in between leaves a config that asks for the password
+      // and a key that still opens the database, which startup tries first.
+      const hadPassword = userConfig.get('dbHasPassword') === true;
+      userConfig.set('dbHasPassword', true);
+      try {
+        sqlNode.setSQLPassword(passPhrase);
+      } catch (e) {
+        if (!hadPassword) {
+          userConfig.set('dbHasPassword', false);
+        }
+        throw e;
+      }
       const newHash = PasswordUtil.generateHash(passPhrase);
       sqlNode.savePasswordHash(newHash);
       const updatedHash = sqlNode.getPasswordHash();
-      userConfig.set('dbHasPassword', true);
       forgetDatabaseKey(databaseKeyDeps());
       sendResponse(updatedHash);
     }

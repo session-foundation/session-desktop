@@ -185,6 +185,28 @@ export function getDatabaseKey(
 }
 
 /**
+ * The stored key, if there is one and it can be had, without sealing, minting or recording
+ * anything. With an app password there should be none: one is only left by a stop in the middle of
+ * setting or removing the password, and it may be what opens the database.
+ */
+export function peekDatabaseKey(deps: DatabaseKeyDeps): string | undefined {
+  const plain = deps.config.get(PLAIN_KEY);
+  if (typeof plain === 'string' && VALID_KEY.test(plain)) {
+    return plain;
+  }
+  const sealed = deps.config.get(SEALED_KEY);
+  if (typeof sealed !== 'string' || !sealed || !deps.sealer.isEncryptionAvailable()) {
+    return undefined;
+  }
+  try {
+    const key = deps.sealer.decryptString(Buffer.from(sealed, 'base64'));
+    return VALID_KEY.test(key) ? key : undefined;
+  } catch (e) {
+    return undefined;
+  }
+}
+
+/**
  * Forgets the stored key, once the database is keyed by an app password. The old key no longer
  * opens it, but it would still open any copy of the database taken before the password was set.
  */
