@@ -45,6 +45,9 @@ describe('Adding members to a group: the keys messages made', () => {
 
   beforeEach(async () => {
     TestUtils.stubWindowLog();
+    // The change schedules a refresh of the conversation's UI on a timer. With real timers it would
+    // fire during a later test, after the stubs it relies on are gone.
+    Sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const adminKeys = await TestUtils.generateUserKeyPairs();
     const us = adminKeys.x25519KeyPair.pubkeyHex as PubkeyType;
     const created = new UserGroupsWrapperNode(
