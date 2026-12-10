@@ -143,7 +143,7 @@ export const KbdShortcut = {
     keys: ['f'],
   },
   toggleConversationList: {
-    name: 'Toggle Conversation List',
+    name: tr('toggleConversationList'),
     scope: 'mainScreen',
     withCtrl: true,
     keys: ['b'],

@@ -72,6 +72,7 @@ import { Flex } from '../basic/Flex';
 import { FlexSpacer } from '../basic/Text';
 import { focusVisibleOutline } from '../../styles/focusVisible';
 import { sectionActions } from '../../state/ducks/section';
+import { tr } from '../../localization/localeTools';
 
 const StyledContainerAvatar = styled.button`
   position: relative;
@@ -219,6 +220,8 @@ function ShowConversationListButton() {
       iconSize="medium"
       padding="var(--margins-md)"
       unicode={LUCIDE_ICONS_UNICODE.PANEL_LEFT_OPEN}
+      ariaLabel={tr('toggleConversationList')}
+      title={tr('toggleConversationList')}
       dataTestId="show-conversation-list"
       onClick={() => dispatch(sectionActions.setConversationListCollapsed(false))}
     />
