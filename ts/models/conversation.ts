@@ -1247,7 +1247,9 @@ export class ConversationModel extends Model<ConversationAttributes> {
       received_at: messageAttributes.sent_at, // make sure to set a received_at timestamp for an outgoing message, so the order are right.
     });
     if (!this.isOpenGroupV2()) {
-      void refreshSentFiveMessages();
+      // Control messages (group updates, timer changes, calls) have neither.
+      const visible = Boolean(messageAttributes.body) || !isEmpty(messageAttributes.attachments);
+      void refreshSentFiveMessages({ justSent: visible });
     }
     return added;
   }
