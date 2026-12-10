@@ -1,8 +1,35 @@
-import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
+import {
+  closeSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'fs';
+import { dirname } from 'path';
 
 const ENCODING = 'utf8';
 
 type ValueType = number | string | boolean | null | object;
+
+/**
+ * Flushes a rename to disk. Windows can't open a folder to flush it, and NTFS records the rename in
+ * its journal anyway, so a failure here is not an error.
+ */
+function syncFolder(folder: string) {
+  let fd: number | undefined;
+  try {
+    fd = openSync(folder, 'r');
+    fsyncSync(fd);
+  } catch {
+    // Not supported here.
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
+  }
+}
 
 export function start(
   name: string,
@@ -39,11 +66,18 @@ export function start(
   function save() {
     console.log(`config/set: Saving ${name} config to disk`);
     const text = JSON.stringify(cachedValue, null, '  ');
-    // Written aside then renamed over, so the file is never left half written: it holds the
-    // database key.
+    // Written aside, flushed to disk, then renamed over, so neither a crash nor a power cut can
+    // leave it half written or empty: it holds the database key.
     const tmpPath = `${targetPath}.tmp`;
-    writeFileSync(tmpPath, text, ENCODING);
+    const fd = openSync(tmpPath, 'w');
+    try {
+      writeFileSync(fd, text, ENCODING);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmpPath, targetPath);
+    syncFolder(dirname(targetPath));
     console.log(`config/set: Saved ${name} config to disk`);
   }
 
