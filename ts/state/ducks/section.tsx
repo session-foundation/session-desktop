@@ -40,12 +40,14 @@ export const initialSectionState: SectionStateType = {
   isAppFocused: false,
   leftOverlayMode: undefined,
   rightOverlayMode: { type: 'default', params: null },
+  conversationListCollapsed: false,
 };
 
 export type SectionStateType = {
   isAppFocused: boolean;
   leftOverlayMode: LeftOverlayMode | undefined;
   rightOverlayMode: RightOverlayMode | undefined;
+  conversationListCollapsed: boolean;
 };
 
 const sectionSlice = createSlice({
@@ -56,6 +58,8 @@ const sectionSlice = createSlice({
       return {
         ...state,
         leftOverlayMode: action.payload,
+        // overlays are drawn in the conversation list, so opening one has to show it
+        conversationListCollapsed: false,
       };
     },
     resetLeftOverlayMode(state) {
@@ -74,6 +78,12 @@ const sectionSlice = createSlice({
       return {
         ...state,
         rightOverlayMode: undefined,
+      };
+    },
+    setConversationListCollapsed(state, action: PayloadAction<boolean>) {
+      return {
+        ...state,
+        conversationListCollapsed: action.payload,
       };
     },
     setIsAppFocused(state, action: PayloadAction<boolean>) {

@@ -41,6 +41,7 @@ export enum LUCIDE_ICONS_UNICODE {
   MOON = '',
   OCTAGON_X = '',
   PAINTBRUSH_VERTICAL = '',
+  PANEL_LEFT_OPEN = '',
   PAUSE = '',
   PENCIL = '',
   PHONE = '',
@@ -88,6 +89,7 @@ export function isIconToMirrorRtl(unicode: LUCIDE_ICONS_UNICODE) {
   switch (unicode) {
     case LUCIDE_ICONS_UNICODE.CHEVRON_LEFT:
     case LUCIDE_ICONS_UNICODE.CHEVRON_RIGHT:
+    case LUCIDE_ICONS_UNICODE.PANEL_LEFT_OPEN:
     case LUCIDE_ICONS_UNICODE.VOLUME_2:
     case LUCIDE_ICONS_UNICODE.VOLUME_OFF:
     case LUCIDE_ICONS_UNICODE.REPLY:

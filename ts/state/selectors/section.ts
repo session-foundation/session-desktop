@@ -29,6 +29,13 @@ export const useLeftOverlayMode = () => {
   return useSelector(getLeftOverlayMode);
 };
 
+const getConversationListCollapsed = (state: StateType): boolean =>
+  state.section.conversationListCollapsed;
+
+export const useConversationListCollapsed = () => {
+  return useSelector(getConversationListCollapsed);
+};
+
 export const getRightOverlayMode = (state: StateType) => {
   return state.section.rightOverlayMode;
 };

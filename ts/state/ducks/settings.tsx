@@ -14,7 +14,6 @@ const SettingsBoolsKeyTrackedInRedux = [
   SettingsKey.showRecoveryPhrasePrompt,
   SettingsKey.dismissedRecoveryPhrasePrompt,
   SettingsKey.hideMessageRequests,
-  SettingsKey.conversationListCollapsed,
   SettingsKey.hasGiphyIntegrationEnabled,
 ] as const;
 
@@ -35,7 +34,6 @@ export function getSettingsInitialState() {
       showRecoveryPhrasePrompt: false,
       dismissedRecoveryPhrasePrompt: false,
       hideMessageRequests: false,
-      conversationListCollapsed: false,
       hasGiphyIntegrationEnabled: false,
     },
   };
@@ -72,7 +70,6 @@ const settingsSlice = createSlice({
         showRecoveryPhrasePrompt: boolean;
         dismissedRecoveryPhrasePrompt: boolean;
         hideMessageRequests: boolean;
-        conversationListCollapsed: boolean;
         hasGiphyIntegrationEnabled: boolean;
       }>
     ) {
@@ -87,7 +84,6 @@ const settingsSlice = createSlice({
         showRecoveryPhrasePrompt,
         dismissedRecoveryPhrasePrompt,
         hideMessageRequests,
-        conversationListCollapsed,
         hasGiphyIntegrationEnabled,
       } = payload;
 
@@ -101,7 +97,6 @@ const settingsSlice = createSlice({
       state.settingsBools.showRecoveryPhrasePrompt = showRecoveryPhrasePrompt;
       state.settingsBools.dismissedRecoveryPhrasePrompt = dismissedRecoveryPhrasePrompt;
       state.settingsBools.hideMessageRequests = hideMessageRequests;
-      state.settingsBools.conversationListCollapsed = conversationListCollapsed;
       state.settingsBools.hasGiphyIntegrationEnabled = hasGiphyIntegrationEnabled;
 
       return state;
@@ -127,10 +122,6 @@ const settingsSlice = createSlice({
     },
   },
 });
-
-export async function setConversationListCollapsed(collapsed: boolean) {
-  await window.setSettingValue(SettingsKey.conversationListCollapsed, collapsed);
-}
 
 export async function showMessageRequestBannerOutsideRedux() {
   await window.setSettingValue(SettingsKey.hideMessageRequests, false);

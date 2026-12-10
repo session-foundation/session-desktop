@@ -171,7 +171,6 @@ export const doAppStartUp = async () => {
         false
       ),
       hideMessageRequests: Storage.getBoolOr(SettingsKey.hideMessageRequests, false),
-      conversationListCollapsed: Storage.getBoolOr(SettingsKey.conversationListCollapsed, false),
       hasGiphyIntegrationEnabled: Storage.getBoolOr(SettingsKey.hasGiphyIntegrationEnabled, false),
     })
   );

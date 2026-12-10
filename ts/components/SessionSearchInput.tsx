@@ -6,7 +6,8 @@ import styled from 'styled-components';
 import { getAppDispatch } from '../state/dispatch';
 import { searchActions, type DoSearchActionType, type SearchType } from '../state/ducks/search';
 import { getConversationsCount } from '../state/selectors/conversations';
-import { useLeftOverlayModeType } from '../state/selectors/section';
+import { useConversationListCollapsed, useLeftOverlayModeType } from '../state/selectors/section';
+import { sectionActions } from '../state/ducks/section';
 import { tr } from '../localization/localeTools';
 import { SessionLucideIconButton } from './icon/SessionIconButton';
 import { LUCIDE_ICONS_UNICODE } from './icon/lucide';
@@ -14,8 +15,6 @@ import { LucideIcon } from './icon/LucideIcon';
 import { useKeyboardShortcut } from '../hooks/useKeyboardShortcut';
 import { focusVisibleDisabled } from '../styles/focusVisible';
 import { isEscapeKey, KbdShortcut } from '../util/keyboardShortcuts';
-import { useConversationListCollapsed } from '../state/selectors/settings';
-import { setConversationListCollapsed } from '../state/ducks/settings';
 
 const StyledSearchInput = styled.div`
   height: var(--search-input-height);
@@ -81,11 +80,9 @@ export const SessionSearchInput = ({ searchType }: { searchType: SearchType }) =
         inputRef.current?.focus();
         return;
       }
-      // the search lives in the conversation list: show it again, then focus once it is displayed
-      void (async () => {
-        await setConversationListCollapsed(false);
-        requestAnimationFrame(() => inputRef.current?.focus());
-      })();
+      // the input is under display: none until the list is drawn again, and cannot take focus
+      dispatch(sectionActions.setConversationListCollapsed(false));
+      requestAnimationFrame(() => inputRef.current?.focus());
     },
   });
 

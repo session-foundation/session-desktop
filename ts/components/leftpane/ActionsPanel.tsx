@@ -60,7 +60,7 @@ import {
 import { useDebugKey } from '../../hooks/useDebugKey';
 import { UpdateProRevocationList } from '../../session/utils/job_runners/jobs/UpdateProRevocationListJob';
 import { getIsProAvailableMemo } from '../../hooks/useIsProAvailable';
-import { getIsAppFocused } from '../../state/selectors/section';
+import { getIsAppFocused, useConversationListCollapsed } from '../../state/selectors/section';
 import { refreshProStatusOnStartupIfNeeded } from '../../state/ducks/proBackendData';
 import { SettingsKey } from '../../data/settings-key';
 import { useKeyboardShortcut } from '../../hooks/useKeyboardShortcut';
@@ -71,8 +71,7 @@ import { useOverlayChooseAction } from '../../hooks/useOverlayChooseAction';
 import { Flex } from '../basic/Flex';
 import { FlexSpacer } from '../basic/Text';
 import { focusVisibleOutline } from '../../styles/focusVisible';
-import { useConversationListCollapsed } from '../../state/selectors/settings';
-import { setConversationListCollapsed } from '../../state/ducks/settings';
+import { sectionActions } from '../../state/ducks/section';
 
 const StyledContainerAvatar = styled.button`
   position: relative;
@@ -193,24 +192,35 @@ function useNewConversationKeyboardShortcut() {
   useKeyboardShortcut({ shortcut: KbdShortcut.joinCommunity, handler: () => openJoinCommunity() });
 }
 
-/**
- * Collapses or shows the conversation list, with a button and with a keyboard shortcut.
- * The actions panel stays, so the button is always there to show the list again.
- */
-function ConversationListToggleButton() {
+function useToggleConversationListShortcut() {
+  const dispatch = getAppDispatch();
   const collapsed = useConversationListCollapsed();
-  const toggle = () => void setConversationListCollapsed(!collapsed);
 
-  useKeyboardShortcut({ shortcut: KbdShortcut.toggleConversationList, handler: toggle });
+  useKeyboardShortcut({
+    shortcut: KbdShortcut.toggleConversationList,
+    handler: () => dispatch(sectionActions.setConversationListCollapsed(!collapsed)),
+  });
+}
+
+/**
+ * Only drawn while the conversation list is collapsed: collapsing it is done with the shortcut.
+ */
+function ShowConversationListButton() {
+  const dispatch = getAppDispatch();
+  const collapsed = useConversationListCollapsed();
+
+  if (!collapsed) {
+    return null;
+  }
 
   return (
     <SessionLucideIconButton
       margin="0 0 0 0"
       iconSize="medium"
       padding="var(--margins-md)"
-      unicode={collapsed ? LUCIDE_ICONS_UNICODE.CHEVRON_RIGHT : LUCIDE_ICONS_UNICODE.CHEVRON_LEFT}
-      dataTestId="conversation-list-toggle"
-      onClick={toggle}
+      unicode={LUCIDE_ICONS_UNICODE.PANEL_LEFT_OPEN}
+      dataTestId="show-conversation-list"
+      onClick={() => dispatch(sectionActions.setConversationListCollapsed(false))}
     />
   );
 }
@@ -323,6 +333,7 @@ export const ActionsPanel = () => {
   useKeyboardShortcutsModalKeyboardShortcut();
   useUserSettingsModalKeyboardShortcut();
   useNewConversationKeyboardShortcut();
+  useToggleConversationListShortcut();
 
   useInterval(() => {
     if (!ourPrimaryConversation) {
@@ -396,7 +407,7 @@ export const ActionsPanel = () => {
           $flexGap="var(--margins-lg)"
           $flexDirection="column"
         >
-          <ConversationListToggleButton />
+          <ShowConversationListButton />
           <OnionStatusLight
             handleClick={() => {
               dispatch(onionPathModal({}));

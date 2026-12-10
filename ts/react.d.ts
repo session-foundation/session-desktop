@@ -272,7 +272,7 @@ declare module 'react' {
     | 'chooser-new-group'
     | 'message-request-banner'
     | 'leftpane-section-container'
-    | 'conversation-list-toggle'
+    | 'show-conversation-list'
     | 'open-url'
     | 'recovery-password-seed-modal'
     | 'password-input-reconfirm'

@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react';
 import styled from 'styled-components';
 import { SessionToastContainer } from '../SessionToastContainer';
 import { CallInFullScreenContainer } from '../calling/CallInFullScreenContainer';
@@ -8,9 +7,7 @@ import { ModalContainer } from '../dialog/ModalContainer';
 import { ActionsPanel } from './ActionsPanel';
 import { LeftPaneMessageSection } from './LeftPaneMessageSection';
 import { useIsRtl } from '../../util/i18n/rtlSupport';
-import { useConversationListCollapsed } from '../../state/selectors/settings';
-import { useLeftOverlayModeType } from '../../state/selectors/section';
-import { setConversationListCollapsed } from '../../state/ducks/settings';
+import { useConversationListCollapsed } from '../../state/selectors/section';
 
 export const leftPaneListWidth = 300; // var(--left-panel-width) without the 80px of the action gutter
 
@@ -49,20 +46,6 @@ const StyledLeftPaneSession = styled.div`
 export const LeftPane = () => {
   const isRtl = useIsRtl();
   const conversationListCollapsed = useConversationListCollapsed();
-  const leftOverlayModeType = useLeftOverlayModeType();
-
-  const previousLeftOverlayModeType = useRef(leftOverlayModeType);
-
-  // an overlay (new message, create group...) lives in the list: show it again when one opens,
-  // but only then, so that the list can still be collapsed while an overlay stays open
-  useEffect(() => {
-    const overlayJustOpened =
-      !!leftOverlayModeType && leftOverlayModeType !== previousLeftOverlayModeType.current;
-    previousLeftOverlayModeType.current = leftOverlayModeType;
-    if (overlayJustOpened && conversationListCollapsed) {
-      void setConversationListCollapsed(false);
-    }
-  }, [leftOverlayModeType, conversationListCollapsed]);
 
   return (
     <StyledLeftPaneSession>

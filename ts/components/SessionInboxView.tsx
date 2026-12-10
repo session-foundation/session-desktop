@@ -7,7 +7,7 @@ import { SessionMainPanel } from './SessionMainPanel';
 import { SessionTheme } from '../themes/SessionTheme';
 import { Flex } from './basic/Flex';
 import { UnsupportedMessageBanner } from './UnsupportedMessageBanner';
-import { useConversationListCollapsed } from '../state/selectors/settings';
+import { useConversationListCollapsed } from '../state/selectors/section';
 
 const StyledGutter = styled.div`
   width: var(--left-panel-width) !important;
