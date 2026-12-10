@@ -1,30 +1,19 @@
 import { app, dialog } from 'electron';
 import os from 'node:os';
 
-import { tr } from '../localization/localeTools';
-import type { TokenSimpleNoArgs } from '../localization/generated/locales';
+import { tPlain } from '../localization/localeTools';
 import { exportLogsToFile } from '../util/logger/main_process_logging';
 import { LogLevel } from '../util/logger/shared';
 import { redactAll } from '../util/privacy';
-
-/**
- * Native dialogs take plain text: line breaks for `<br/>`, every other tag dropped. Not `tStripped`,
- * which drops `<br/>` too and runs the paragraphs of the database error together.
- */
-function trPlain(token: TokenSimpleNoArgs) {
-  return tr(token)
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]*>/g, '');
-}
 
 export type DatabaseStartupChoice = 'retry' | 'password' | 'clear' | 'quit';
 
 async function confirmClearDevice() {
   const { response } = await dialog.showMessageBox({
     type: 'warning',
-    message: trPlain('clearDevice'),
-    detail: trPlain('databaseErrorClearDeviceWarning'),
-    buttons: [trPlain('cancel'), trPlain('clear')],
+    message: tPlain('clearDevice'),
+    detail: tPlain('databaseErrorClearDeviceWarning'),
+    buttons: [tPlain('cancel'), tPlain('clear')],
     defaultId: 0,
     cancelId: 0,
     noLink: true,
@@ -61,19 +50,19 @@ export async function askAfterDatabaseStartupError({
   console.error('Database startup error:', error.stack || error.message);
   const reason = redactAll(error.message);
   const choices: Array<{ choice: DatabaseStartupChoice | 'export'; label: string }> = [
-    ...(canRetry ? [{ choice: 'retry' as const, label: trPlain('retry') }] : []),
-    ...(canEnterPassword ? [{ choice: 'password' as const, label: trPlain('passwordEnter') }] : []),
-    { choice: 'export', label: trPlain('helpReportABugExportLogs') },
-    { choice: 'quit', label: trPlain('quit') },
-    { choice: 'clear', label: trPlain('clearDevice') },
+    ...(canRetry ? [{ choice: 'retry' as const, label: tPlain('retry') }] : []),
+    ...(canEnterPassword ? [{ choice: 'password' as const, label: tPlain('passwordEnter') }] : []),
+    { choice: 'export', label: tPlain('helpReportABugExportLogs') },
+    { choice: 'quit', label: tPlain('quit') },
+    { choice: 'clear', label: tPlain('clearDevice') },
   ];
 
   for (;;) {
     // eslint-disable-next-line no-await-in-loop
     const { response } = await dialog.showMessageBox({
       type: 'error',
-      message: trPlain('errorDatabase'),
-      detail: `${trPlain('databaseErrorGeneric')}\n\n${reason}`,
+      message: tPlain('errorDatabase'),
+      detail: `${tPlain('databaseErrorGeneric')}\n\n${reason}`,
       buttons: choices.map(c => c.label),
       defaultId: 0,
       cancelId: choices.findIndex(c => c.choice === 'quit'),
