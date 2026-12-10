@@ -1,6 +1,9 @@
 import styled from 'styled-components';
 import { getAppDispatch } from '../../state/dispatch';
-import { useLeftOverlayModeType } from '../../state/selectors/section';
+import {
+  useConversationListCollapsed,
+  useLeftOverlayModeType,
+} from '../../state/selectors/section';
 import { sectionActions } from '../../state/ducks/section';
 import { searchActions } from '../../state/ducks/search';
 import { LucideIcon } from '../icon/LucideIcon';
@@ -36,12 +39,14 @@ const StyledMenuButton = styled.button`
 
 export function useNewConversationCallback() {
   const leftOverlayMode = useLeftOverlayModeType();
+  const conversationListCollapsed = useConversationListCollapsed();
   const dispatch = getAppDispatch();
 
   return () => {
     dispatch(searchActions.clearSearch());
+    // closing an overlay in a hidden list would do nothing visible: open the menu instead
     dispatch(
-      leftOverlayMode
+      leftOverlayMode && !conversationListCollapsed
         ? sectionActions.resetLeftOverlayMode()
         : sectionActions.setLeftOverlayMode({ type: 'choose-action', params: null })
     );
