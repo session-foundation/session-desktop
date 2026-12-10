@@ -3,6 +3,7 @@ import styled from 'styled-components';
 import useUpdate from 'react-use/lib/useUpdate';
 
 import { SettingsKey } from '../../data/settings-key';
+import { isMacOS } from '../../OS';
 import { tr } from '../../localization/localeTools';
 import { getAppDispatch } from '../../state/dispatch';
 import { userSettingsModal } from '../../state/ducks/modalDialog';
@@ -39,6 +40,8 @@ const copy = {
     "Right now, anything that can read this computer's files, like another app, malware or a backup, could read your messages. Set a password to lock them.",
   passwordKeychainDescription:
     "Your messages on this computer are locked with your system's keychain. A password adds a lock only you know, asked for each time Session starts.",
+  passwordFilesOnlyDescription:
+    "Your messages on this computer are locked with your system's keychain, which stops someone with a copy of your files but not other apps or malware on this computer. A password adds a lock only you know.",
   saveRecoveryFirst: "Save your recovery password first: a forgotten app password can't be reset.",
   skipTitle: 'Continue without a password?',
   skipRemind:
@@ -164,6 +167,17 @@ function readInputs(recoveryPasswordDone: boolean): SecureAccountInputs {
 }
 
 /**
+ * Only the macOS keychain keeps the key from other apps, which it asks the user about. Any program
+ * running as the user can read it from the Windows (DPAPI) and Linux (secret service) keychains.
+ */
+function keychainDescription(keySealed: boolean) {
+  if (!keySealed) {
+    return copy.passwordDescription;
+  }
+  return isMacOS() ? copy.passwordKeychainDescription : copy.passwordFilesOnlyDescription;
+}
+
+/**
  * The recovery password banner, extended into a two step checklist: save the recovery password,
  * then set an app password. Each page is one step; a chevron moves between them so the recovery
  * password doesn't block the password step.
@@ -175,7 +189,12 @@ export const SecureAccountBanner = () => {
   const hideRecoveryPassword = useHideRecoveryPasswordEnabled();
   // A password is set from the settings modal: rendering again when it opens or closes picks it up.
   useUserSettingsModal();
-  const keySealed = useMemo(() => Boolean(window.isDatabaseKeySealed?.()), []);
+  const hasAppPassword = Boolean(getPasswordHash());
+  // With a password no key is kept. Read again when it is removed, which seals a new key.
+  const keySealed = useMemo(
+    () => !hasAppPassword && Boolean(window.isDatabaseKeySealed?.()),
+    [hasAppPassword]
+  );
   const [chosenPage, setChosenPage] = useState<SecureAccountPage | null>(null);
   const [confirmingSkip, setConfirmingSkip] = useState(false);
 
@@ -300,11 +319,7 @@ export const SecureAccountBanner = () => {
         </StyledChecklist>
         <SpacerSM />
         <StyledDescription>
-          {onRecoveryPage
-            ? copy.recoveryDescription
-            : keySealed
-              ? copy.passwordKeychainDescription
-              : copy.passwordDescription}
+          {onRecoveryPage ? copy.recoveryDescription : keychainDescription(keySealed)}
         </StyledDescription>
         {!onRecoveryPage && !recoveryPasswordDone ? (
           <>
