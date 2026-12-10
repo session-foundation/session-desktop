@@ -6,6 +6,13 @@ import path from 'path';
 import { isString } from 'lodash';
 import fse from 'fs-extra';
 
+/**
+ * Attachment paths are stored as they were made: with `\\` on Windows and `/` elsewhere. They are
+ * read with `/`, which `path.join` accepts on every platform, so a database restored from a backup
+ * made on another platform still finds its files, and the orphan cleanup doesn't delete them.
+ */
+export const toPortableAttachmentPath = (relativePath: string) => relativePath.replace(/\\/g, '/');
+
 export const createDeleter = (root: string) => {
   if (!isString(root)) {
     throw new TypeError("'root' must be a path");
@@ -16,7 +23,7 @@ export const createDeleter = (root: string) => {
       throw new TypeError("'relativePath' must be a string");
     }
 
-    const absolutePath = path.join(root, relativePath);
+    const absolutePath = path.join(root, toPortableAttachmentPath(relativePath));
     const normalized = path.normalize(absolutePath);
     if (!normalized.startsWith(root)) {
       throw new Error('Invalid relative path');

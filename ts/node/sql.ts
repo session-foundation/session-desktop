@@ -78,7 +78,11 @@ import {
 import { MessageAttributes, MessageDeletedType } from '../models/messageType';
 import { SignalService } from '../protobuf';
 import { DURATION } from '../session/constants';
-import { createDeleter, getAttachmentsPath } from '../shared/attachments/shared_attachments';
+import {
+  createDeleter,
+  getAttachmentsPath,
+  toPortableAttachmentPath,
+} from '../shared/attachments/shared_attachments';
 import { ed25519Str } from '../session/utils/String';
 import {
   getSQLCipherIntegrityCheck,
@@ -202,16 +206,25 @@ function exportDatabaseWithPassword(file: string, password: string) {
   }
 }
 
-/** Whether `password` opens the database at `file`, without changing it. */
-function canOpenDatabaseWithPassword(file: string, password: string) {
+/**
+ * The migration version recorded in the database at `file`, or undefined when `password` doesn't
+ * open it. Leaves an existing file as it is; a missing one is not created.
+ */
+function getBackupSchemaVersion(file: string, password: string): number | undefined {
+  // Opening a path that doesn't exist creates an empty database, which any password opens.
+  if (!fs.existsSync(file)) {
+    return undefined;
+  }
   let db: Database | undefined;
   try {
     db = new SQL(file);
     db.pragma(`key = ${sqlKeyValue(password)}`);
-    db.prepare('SELECT count(*) FROM sqlite_master;').get();
-    return true;
+    const row = db
+      .prepare('SELECT MAX(version) AS version FROM loki_schema;')
+      .get<{ version?: number }>();
+    return row?.version ?? 0;
   } catch (e) {
-    return false;
+    return undefined;
   } finally {
     db?.close();
   }
@@ -2350,7 +2363,7 @@ function removeKnownAttachments(allAttachments: Array<string>) {
     for (const message of messages) {
       const externalFiles = getExternalFilesForMessage(message);
       for (const file of externalFiles) {
-        foundFiles.add(file);
+        foundFiles.add(toPortableAttachmentPath(file));
       }
     }
 
@@ -2396,10 +2409,10 @@ function removeKnownAttachments(allAttachments: Array<string>) {
       );
 
       for (const file of externalFilesAvatar) {
-        foundFiles.add(file);
+        foundFiles.add(toPortableAttachmentPath(file));
       }
       for (const file of externalFilesFallbackAvatar) {
-        foundFiles.add(file);
+        foundFiles.add(toPortableAttachmentPath(file));
       }
     }
 
@@ -2416,7 +2429,8 @@ function removeKnownAttachments(allAttachments: Array<string>) {
   );
 
   // Return only attachments that were NOT found in messages/conversations
-  return allAttachments.filter(file => !foundFiles.has(file));
+  // Both sides with `/`: a database restored from another platform has the other separator.
+  return allAttachments.filter(file => !foundFiles.has(toPortableAttachmentPath(file)));
 }
 
 function getMessagesCountByConversation(
@@ -2731,7 +2745,7 @@ export const sqlNode = {
   setSQLPassword,
   getSchemaVersion,
   exportDatabaseWithPassword,
-  canOpenDatabaseWithPassword,
+  getBackupSchemaVersion,
   getDBCreationTimestampMs,
 
   getPasswordHash,

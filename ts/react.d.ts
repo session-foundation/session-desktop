@@ -469,6 +469,7 @@ declare module 'react' {
     | 'restore-backup-choose-button'
     | 'restore-backup-password-input'
     | 'restore-backup-status'
+    | 'restore-backup-progress'
     | 'confirm-nickname'
     | 'context-menu-item'
     | 'your-qr-code'

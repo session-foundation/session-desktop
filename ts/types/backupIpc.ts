@@ -4,7 +4,7 @@ import type { BackupErrorReason } from '../node/backup';
 export type BackupExportResult =
   | { result: 'saved'; folder: string }
   | { result: 'wrong-password' | 'cancelled' }
-  | { result: 'failed'; message: string };
+  | { result: 'failed'; message: string; noSpace: boolean };
 
 export type BackupChooseResult =
   | { result: 'ok'; folder: string; createdAt: string; appVersion: string }
@@ -13,5 +13,5 @@ export type BackupChooseResult =
 
 export type BackupRestoreResult =
   | { result: 'restarting' }
-  | { result: 'wrong-password' | 'not-chosen' | 'has-account' }
+  | { result: 'wrong-password' | 'newer-version' | 'not-chosen' | 'has-account' }
   | { result: 'failed'; message: string };

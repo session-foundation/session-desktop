@@ -9,8 +9,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import Sinon from 'sinon';
 
 import {
   BACKUP_MANIFEST,
@@ -20,6 +22,8 @@ import {
   writeBackup,
   type BackupManifest,
 } from '../../../../node/backup';
+import { toPortableAttachmentPath } from '../../../../shared/attachments/shared_attachments';
+import { createAbsolutePathGetter } from '../../../../util/attachment/attachments_files';
 
 const NOW = new Date(2026, 11, 10, 9, 30, 0);
 
@@ -68,6 +72,7 @@ describe('backup', () => {
   });
 
   afterEach(() => {
+    Sinon.restore();
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -192,5 +197,67 @@ describe('backup', () => {
       m.files.push({ path: '../../outside', size: 0, sha256: '' });
     });
     await expectBackupError(readBackup({ folder, schemaVersion: 58 }), 'damaged');
+  });
+
+  it('installs the database last, so a stop part way leaves none', async () => {
+    const folder = await makeBackup();
+    editManifest(folder, m => {
+      m.files.sort((a, b) =>
+        a.path === 'sql/db.sqlite' ? -1 : b.path === 'sql/db.sqlite' ? 1 : 0
+      );
+    });
+    const manifest = await readBackup({ folder, schemaVersion: 58 });
+    expect(manifest.files[0].path).to.eq('sql/db.sqlite');
+    writeFileSync(path.join(folder, 'attachments.noindex', 'ab', 'abcd'), 'swapped attachment');
+    const other = path.join(root, 'other');
+
+    await expectBackupError(installBackup({ folder, manifest, userDataPath: other }), 'damaged');
+    expect(existsSync(path.join(other, 'sql', 'db.sqlite'))).to.eq(false);
+  });
+
+  it('never installs a file in place of the attachments folder', async () => {
+    const folder = await makeBackup();
+    editManifest(folder, m => {
+      m.files.push({ path: 'attachments.noindex', size: 0, sha256: '' });
+    });
+    await expectBackupError(readBackup({ folder, schemaVersion: 58 }), 'damaged');
+  });
+
+  it('refuses a linked folder inside the backup', async () => {
+    const folder = await makeBackup();
+    const elsewhere = path.join(root, 'elsewhere');
+    mkdirSync(elsewhere);
+    writeFileSync(path.join(elsewhere, 'abcd'), 'encrypted attachment');
+    rmSync(path.join(folder, 'attachments.noindex', 'ab'), { recursive: true });
+    symlinkSync(elsewhere, path.join(folder, 'attachments.noindex', 'ab'));
+
+    await expectBackupError(readBackup({ folder, schemaVersion: 58 }), 'damaged');
+  });
+
+  it('leaves out an attachment deleted while the backup is made', async () => {
+    writeFileSync(path.join(userData, 'attachments.noindex', 'ab', 'abef'), 'disappearing');
+    const copyFile = fsPromises.copyFile;
+    Sinon.stub(fsPromises, 'copyFile').callsFake(async (from, to, mode) => {
+      if (String(from).endsWith('abef')) {
+        throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      }
+      return copyFile(from, to, mode);
+    });
+
+    const folder = await makeBackup();
+    const manifest = await readBackup({ folder, schemaVersion: 58 });
+    expect(manifest.files.map(f => f.path).sort()).to.deep.eq([
+      'attachments.noindex/ab/abcd',
+      'sql/db.sqlite',
+    ]);
+  });
+
+  describe('attachment paths', () => {
+    it('reads a path stored on Windows on every platform', () => {
+      expect(toPortableAttachmentPath('ab\\abcd')).to.eq('ab/abcd');
+      expect(toPortableAttachmentPath('ab/abcd')).to.eq('ab/abcd');
+      const getter = createAbsolutePathGetter(path.join(userData, 'attachments.noindex'));
+      expect(getter('ab\\abcd')).to.eq(path.join(userData, 'attachments.noindex', 'ab', 'abcd'));
+    });
   });
 });

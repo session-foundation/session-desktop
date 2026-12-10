@@ -7,6 +7,7 @@ import { Flex } from '../../basic/Flex';
 import { SessionButton, SessionButtonType } from '../../basic/SessionButton';
 import { SpacerLG, SpacerSM } from '../../basic/Text';
 import { SimpleSessionInput } from '../../inputs/SessionInput';
+import { SessionSpinner } from '../../loading/spinner/SessionSpinner';
 import { ContinueButton, OnboardDescription, OnboardHeading } from '../components';
 import { BackButtonWithinContainer } from '../components/BackButton';
 
@@ -21,7 +22,8 @@ const copy = {
   backupFrom: (date: string) => `Backup from ${date}`,
   passwordPlaceholder: 'Enter the backup password',
   wrongPassword: 'Incorrect password',
-  restoring: 'Restoring backup…',
+  checking: 'Checking backup…',
+  restoring: 'Restoring backup… This can take a few minutes with many attachments.',
   invalid: {
     'not-a-backup': "That folder isn't a Session backup.",
     incomplete: 'That backup is incomplete: it may not have finished saving.',
@@ -42,15 +44,19 @@ const StyledStatus = styled.p<{ $error?: boolean }>`
 
 type Chosen = { folder: string; createdAt: string };
 
+/** Checking reads every file of the backup, and restoring copies them: both take a while. */
+type Progress = 'checking' | 'restoring';
+
 export const RestoreBackup = () => {
   const [chosen, setChosen] = useState<Chosen | undefined>();
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | undefined>();
-  const [busy, setBusy] = useState(false);
-  const [restoring, setRestoring] = useState(false);
+  const [progress, setProgress] = useState<Progress | undefined>();
+  const [restarting, setRestarting] = useState(false);
+  const busy = Boolean(progress) || restarting;
 
   const choose = async () => {
-    setBusy(true);
+    setProgress('checking');
     setError(undefined);
     try {
       const answer: BackupChooseResult = await ipcRenderer.invoke('backup-choose');
@@ -61,8 +67,11 @@ export const RestoreBackup = () => {
         setChosen(undefined);
         setError(copy.invalid[answer.reason]);
       }
+    } catch (e) {
+      setChosen(undefined);
+      setError(copy.invalid.unreadable);
     } finally {
-      setBusy(false);
+      setProgress(undefined);
     }
   };
 
@@ -70,20 +79,31 @@ export const RestoreBackup = () => {
     if (!chosen || !password || busy) {
       return;
     }
-    setBusy(true);
+    setProgress('restoring');
     setError(undefined);
-    const answer: BackupRestoreResult = await ipcRenderer.invoke(
-      'backup-restore',
-      chosen.folder,
-      password
-    );
-    if (answer.result === 'restarting') {
-      // Session restarts on the password screen.
-      setRestoring(true);
-      return;
+    try {
+      const answer: BackupRestoreResult = await ipcRenderer.invoke(
+        'backup-restore',
+        chosen.folder,
+        password
+      );
+      if (answer.result === 'restarting') {
+        // Session restarts on the password screen.
+        setRestarting(true);
+        return;
+      }
+      setError(
+        answer.result === 'wrong-password'
+          ? copy.wrongPassword
+          : answer.result === 'newer-version'
+            ? copy.invalid['newer-version']
+            : copy.failed
+      );
+    } catch (e) {
+      setError(copy.failed);
+    } finally {
+      setProgress(undefined);
     }
-    setBusy(false);
-    setError(answer.result === 'wrong-password' ? copy.wrongPassword : copy.failed);
   };
 
   return (
@@ -127,16 +147,27 @@ export const RestoreBackup = () => {
               providedError={undefined}
               errorDataTestId="error-message"
               inputDataTestId="restore-backup-password-input"
-              disabled={restoring}
+              disabled={busy}
             />
           </>
         ) : null}
-        {error || restoring ? (
+        {error ? (
           <>
             <SpacerSM />
-            <StyledStatus $error={Boolean(error)} data-testid="restore-backup-status">
-              {error ?? copy.restoring}
+            <StyledStatus $error={true} data-testid="restore-backup-status">
+              {error}
             </StyledStatus>
+          </>
+        ) : null}
+        {busy ? (
+          <>
+            <SpacerSM />
+            <Flex $container={true} $alignItems="center" $flexGap="var(--margins-sm)">
+              <SessionSpinner $loading={true} $height="20px" $width="56px" />
+              <StyledStatus data-testid="restore-backup-progress">
+                {progress === 'checking' ? copy.checking : copy.restoring}
+              </StyledStatus>
+            </Flex>
           </>
         ) : null}
         <SpacerLG />

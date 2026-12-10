@@ -1280,7 +1280,11 @@ ipc.handle('backup-export', async (_event, password: unknown): Promise<BackupExp
     return { result: 'saved', folder };
   } catch (e) {
     console.error('Backup export failed:', e);
-    return { result: 'failed', message: e instanceof Error ? e.message : String(e) };
+    return {
+      result: 'failed',
+      message: e instanceof Error ? e.message : String(e),
+      noSpace: e?.code === 'ENOSPC' || e?.code === 'EDQUOT',
+    };
   }
 });
 
@@ -1316,11 +1320,16 @@ ipc.handle(
     if (sqlNode.getItemById('number_id')) {
       return { result: 'has-account' };
     }
-    if (
-      typeof password !== 'string' ||
-      !sqlNode.canOpenDatabaseWithPassword(backupDatabasePath(folder), password)
-    ) {
+    const backupVersion =
+      typeof password === 'string'
+        ? sqlNode.getBackupSchemaVersion(backupDatabasePath(folder), password)
+        : undefined;
+    if (backupVersion === undefined) {
       return { result: 'wrong-password' };
+    }
+    // What the database records, not the manifest, which anyone with the folder can edit.
+    if (backupVersion > sqlNode.getSchemaVersion()) {
+      return { result: 'newer-version' };
     }
     const userDataPath = getRealPath(app.getPath('userData'));
     try {
@@ -1332,10 +1341,23 @@ ipc.handle(
       console.info('Backup restored, restarting');
     } catch (e) {
       console.error('Backup restore failed:', e);
-      // Nothing was on this device yet: start onboarding again rather than half a backup.
-      sqlNode.removeDB(userDataPath);
-      fs.rmSync(getAttachmentsPath(userDataPath), { recursive: true, force: true });
-      userConfig.set('dbHasPassword', false);
+      // Nothing was on this device yet: start onboarding again rather than half a backup. Each
+      // step on its own, so one that fails (a file Windows holds open) never stops the restart.
+      const cleanUp: Array<[string, () => void]> = [
+        ['database', () => sqlNode.removeDB(userDataPath)],
+        [
+          'attachments',
+          () => fs.rmSync(getAttachmentsPath(userDataPath), { recursive: true, force: true }),
+        ],
+        ['config', () => userConfig.set('dbHasPassword', false)],
+      ];
+      for (const [what, step] of cleanUp) {
+        try {
+          step();
+        } catch (cleanUpError) {
+          console.error(`Backup restore: could not remove the ${what}:`, cleanUpError);
+        }
+      }
       app.relaunch();
       setTimeout(() => app.exit(1), 100);
       return { result: 'failed', message: e instanceof Error ? e.message : String(e) };

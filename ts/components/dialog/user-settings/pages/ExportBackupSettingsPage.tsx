@@ -29,7 +29,8 @@ const copy = {
   export: 'Export',
   exporting: 'Exporting…',
   wrongPassword: 'Incorrect password',
-  failed: 'The backup could not be saved. Check there is enough space where you are saving it.',
+  failed: 'The backup could not be saved.',
+  noSpace: 'The backup could not be saved: there is not enough space where you are saving it.',
   saved: 'Backup saved to:',
 };
 
@@ -68,7 +69,13 @@ export function ExportBackupSettingsPage(modalState: UserSettingsModalState) {
       return;
     }
     setStatus({ state: 'exporting' });
-    const answer: BackupExportResult = await ipcRenderer.invoke('backup-export', password);
+    let answer: BackupExportResult;
+    try {
+      answer = await ipcRenderer.invoke('backup-export', password);
+    } catch (e) {
+      setStatus({ state: 'error', message: copy.failed });
+      return;
+    }
     switch (answer.result) {
       case 'saved':
         setPassword('');
@@ -81,7 +88,7 @@ export function ExportBackupSettingsPage(modalState: UserSettingsModalState) {
         setStatus({ state: 'idle' });
         break;
       default:
-        setStatus({ state: 'error', message: copy.failed });
+        setStatus({ state: 'error', message: answer.noSpace ? copy.noSpace : copy.failed });
     }
   }
 

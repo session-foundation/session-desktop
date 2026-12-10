@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import {
   copyFile,
-  cp,
   lstat,
   mkdir,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
@@ -63,11 +63,24 @@ function fromManifestPath(manifestPath: string) {
   if (path.isAbsolute(relative) || relative.split(path.sep).includes('..')) {
     throw new BackupError('damaged', `Unexpected path in the backup: ${manifestPath}`);
   }
-  // Only the database and attachments are ever restored: never config.json or anything else.
-  if (relative !== DATABASE_FILE && relative.split(path.sep)[0] !== ATTACHMENTS_FOLDER) {
+  // Only the database and files inside the attachments folder are ever restored: never
+  // config.json, anything else, or a file in place of the attachments folder itself.
+  const parts = relative.split(path.sep);
+  if (relative !== DATABASE_FILE && (parts[0] !== ATTACHMENTS_FOLDER || parts.length < 2)) {
     throw new BackupError('damaged', `Unexpected file in the backup: ${manifestPath}`);
   }
   return relative;
+}
+
+/**
+ * Throws unless `file`, with every folder on its way, stays inside `root`: `lstat` only sees a link
+ * at the last step, and a linked folder in a backup could point anywhere.
+ */
+async function checkInside(root: string, file: string, entry: BackupFile) {
+  const [realRoot, realFile] = await Promise.all([realpath(root), realpath(file)]);
+  if (!realFile.startsWith(realRoot + path.sep)) {
+    throw new BackupError('damaged', `Outside the backup: ${entry.path}`);
+  }
 }
 
 /** Throws unless `file` is a regular file (not a link) matching its manifest entry. */
@@ -150,7 +163,21 @@ export async function writeBackup({
     // database copy doesn't refer to, and a cut-short copy of it costs nothing.
     const attachments = path.join(userDataPath, ATTACHMENTS_FOLDER);
     if (existsSync(attachments)) {
-      await cp(attachments, path.join(building, ATTACHMENTS_FOLDER), { recursive: true });
+      for (const relative of await listFiles(attachments)) {
+        const target = path.join(building, ATTACHMENTS_FOLDER, relative);
+        // eslint-disable-next-line no-await-in-loop
+        await mkdir(path.dirname(target), { recursive: true });
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          await copyFile(path.join(attachments, relative), target);
+        } catch (e) {
+          // Deleted since it was listed (a message that disappeared, or was deleted): if this
+          // database copy refers to it, that message had its attachment removed anyway.
+          if (e?.code !== 'ENOENT') {
+            throw e;
+          }
+        }
+      }
     }
 
     const files: Array<BackupFile> = [];
@@ -201,8 +228,9 @@ function parseManifest(raw: string): BackupManifest {
 }
 
 /**
- * Checks a folder is a complete, undamaged backup this app can open, and returns its manifest.
- * Every file is checked against its size and checksum.
+ * Checks a folder is a complete, undamaged backup, and returns its manifest. Every file is checked
+ * against its size and checksum. The manifest's schema version is only a first check: anyone can
+ * edit it, so the caller checks the version the database itself records once it has the password.
  */
 export async function readBackup({
   folder,
@@ -234,6 +262,8 @@ export async function readBackup({
     if (!existsSync(file)) {
       throw new BackupError('incomplete', `Missing from the backup: ${entry.path}`);
     }
+    // eslint-disable-next-line no-await-in-loop
+    await checkInside(folder, file, entry);
     // eslint-disable-next-line no-await-in-loop
     await checkFile(file, entry);
   }
@@ -267,7 +297,15 @@ export async function installBackup({
   );
   await rm(path.join(userDataPath, ATTACHMENTS_FOLDER), { recursive: true, force: true });
 
-  for (const entry of manifest.files) {
+  // The database last. A stop before it leaves no database, so the next start is onboarding
+  // again; a stop after it, before the caller records the password, makes the next start ask for
+  // the password the backup was made with.
+  const databaseEntry = toManifestPath(DATABASE_FILE);
+  const files = [
+    ...manifest.files.filter(f => f.path !== databaseEntry),
+    ...manifest.files.filter(f => f.path === databaseEntry),
+  ];
+  for (const entry of files) {
     const relative = fromManifestPath(entry.path);
     const source = path.join(folder, relative);
     const target = path.join(userDataPath, relative);
@@ -276,6 +314,8 @@ export async function installBackup({
     if (!info.isFile()) {
       throw new BackupError('damaged', `Not a plain file: ${entry.path}`);
     }
+    // eslint-disable-next-line no-await-in-loop
+    await checkInside(folder, source, entry);
     // eslint-disable-next-line no-await-in-loop
     await mkdir(path.dirname(target), { recursive: true });
     // eslint-disable-next-line no-await-in-loop
