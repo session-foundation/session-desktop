@@ -1693,6 +1693,17 @@ async function canRepairGroupKeys(groupPk: GroupPubkeyType) {
 }
 
 /**
+ * Resolves once no recovery round is running for this swarm. A round that starts while an earlier
+ * one is being waited for is waited for too.
+ */
+async function waitForNoRecoveryRound(pubkey: AccountPubkey) {
+  while (recoveryInFlight.has(pubkey)) {
+    // eslint-disable-next-line no-await-in-loop
+    await recoveryInFlight.get(pubkey);
+  }
+}
+
+/**
  * Exported for tests only. The poller does not await recovery, so a test that drives a poll has to
  * be able to wait for the round it started; without this it would have to sleep and hope.
  * Resolves immediately when no round is running.
@@ -1726,6 +1737,7 @@ export const ConfigRecovery = {
   localStateIsLevelAsOfCurrentPoll,
   setNowForTesting,
   markMergeIncompleteForSwarm,
+  waitForNoRecoveryRound,
   localStateIsLevelWithSwarm,
   recordDetection,
   recordHeld,

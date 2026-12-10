@@ -613,8 +613,9 @@ export class SwarmPolling {
       void ConfigRecovery.recoverIfNeeded(pubkey);
 
       // A rekey libSession asks for is made only at this point, because only now is it known that
-      // the merge took in this poll's members messages along with its keys messages. It does not
-      // throw.
+      // the merge took in this poll's members messages along with its keys messages. It waits for
+      // the recovery round started above, so the poll is held only when a rekey is about to be
+      // made while a round runs. It does not throw.
       if (PubKey.is03Pubkey(pubkey)) {
         await ConfigRecoveryForceRekey.rekeyIfLibSessionAsks(pubkey);
       }

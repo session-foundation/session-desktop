@@ -38,7 +38,8 @@ import { generateFakeSnodes, stubData } from '../../../test-utils/utils';
 import { ReduxOnionSelectors } from '../../../../state/selectors/onions';
 import { HexString } from '../../../../node/hexStrings';
 import { toFixedUint8ArrayOfLength } from '../../../../types/sqlSharedTypes';
-import { fromArrayBufferToBase64 } from '../../../../session/utils/String';
+import { fromArrayBufferToBase64, fromBase64ToArray } from '../../../../session/utils/String';
+import { StoreGroupInfoSubRequest } from '../../../../session/apis/snode_api/SnodeRequestTypes';
 
 const { expect } = chai;
 
@@ -1217,6 +1218,86 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
       ).to.include('invitedsupplementhash');
       expect(device.keysNeedsRekey(), 'libSession does not ask a member to rekey').to.be.false;
       expect(device.push().groupKeys, 'and there is no keys message to push').to.be.null;
+    });
+
+    it('a rekey waits for the recovery round, so the round stores no info under a key not yet on the swarm', async () => {
+      routeWorkerCallsTo();
+      await poll();
+
+      // From here every wrapper call reaches the admin's real wrapper, so the recovery round reads
+      // and serialises real state. Once the round has read which hashes are active, its next call,
+      // the first of the restore, is held until the rekey is made, or briefly when no rekey comes.
+      // A rekey that does not wait for the round then lands between the round choosing what to
+      // restore and serialising it.
+      let rekeyMade: () => void = () => {};
+      const rekeyIsMade = new Promise<void>(resolve => {
+        rekeyMade = resolve;
+      });
+      let roundReadActiveHashes = false;
+      let roundHeld = false;
+      const group = {
+        pubkeyHex: groupPk,
+        secretKey: groupSecretKey,
+        authData: null,
+        kicked: false,
+        destroyed: false,
+      };
+      (libsessionWorker.callLibSessionWorker as unknown as Sinon.SinonStub).callsFake(
+        async ([, fn, ...args]: any) => {
+          if (fn === 'getGroup' && roundReadActiveHashes && !roundHeld) {
+            roundHeld = true;
+            await Promise.race([rekeyIsMade, sleepFor(50)]);
+          }
+          if (fn === 'getGroup') {
+            return group;
+          }
+          if (fn === 'activeHashesByConfig') {
+            roundReadActiveHashes = true;
+          }
+          if (typeof (device as any)[fn] !== 'function') {
+            return undefined;
+          }
+          const result = (device as any)[fn](...args);
+          if (fn === 'keyRekey') {
+            rekeyMade();
+          }
+          return result;
+        }
+      );
+      ConfigRecovery.recordDetection(groupPk, {
+        status: 'conclusive',
+        missingHashes: ['infohash'],
+      });
+      swarmGetsTheLastInvite();
+      // the swarm has lost the info, so the poll does not fetch it again
+      fetched[SnodeNamespaces.ClosedGroupInfo] = { messages: [] };
+      sendStub.resetHistory();
+      await poll();
+
+      const storedInfo = sendStub.args
+        .flatMap(([{ sortedSubRequests }]: any) => sortedSubRequests)
+        .filter((request: unknown) => request instanceof StoreGroupInfoSubRequest);
+      expect(storedInfo.length, 'PREMISE: recovery stored the info').to.be.greaterThan(0);
+      expect(device.push().groupKeys, 'PREMISE: the poll rekeyed').to.not.be.null;
+
+      // A member holding only the keys messages on the swarm, the new rekey not among them.
+      const member = wrapperFor(null, invitedKeys.ed25519KeyPair.privateKey);
+      member.metaMerge({
+        groupKeys: [swarm.rekey, ...swarm.supplementals, swarm.invitedSupplemental].map(
+          (m: any) => ({ hash: m.hash, data: fromBase64ToArray(m.data), timestampMs: storedAt })
+        ),
+        groupInfo: [],
+        groupMember: [],
+      });
+      const merged = member.metaMerge({
+        groupKeys: [],
+        groupInfo: storedInfo.map((request: StoreGroupInfoSubRequest, i: number) => ({
+          hash: `restoredinfo${i}`,
+          data: request.encryptedData,
+        })),
+        groupMember: [],
+      });
+      expect(merged, 'the member can read the info recovery stored').to.be.eq(storedInfo.length);
     });
   });
 

@@ -40,6 +40,20 @@ const lastAttemptAt = new Map<GroupPubkeyType, number>();
 let nowMs: () => number = () => Date.now();
 
 /**
+ * A recovery round decides which group configs to restore and then serialises them. A rekey made
+ * between the two encrypts what the round stores with the new key, before the keys message that
+ * carries the key is on the swarm, so members cannot read those copies until it is. So a rekey
+ * waits for any round running for the group, and is then made only if the poll that asked for it
+ * is still the current one. Nothing is awaited between this returning true and the rekey being
+ * asked of the wrapper, and no round can start in that time: only a poll starts one, and a poll
+ * that has begun since makes the check here fail.
+ */
+async function noRecoveryRoundUnderway(groupPk: GroupPubkeyType): Promise<boolean> {
+  await ConfigRecovery.waitForNoRecoveryRound(groupPk);
+  return ConfigRecovery.localStateIsLevelAsOfCurrentPoll(groupPk);
+}
+
+/**
  * @param backfillThisPoll what the backfill call in THIS poll did. Taken as a value rather than
  * read from any store: a failure remembered from an earlier poll does not authorise this, because
  * a peer may have re-stored the keys since.
@@ -108,6 +122,10 @@ async function forceRekeyIfPossible(
       return false;
     }
 
+    if (!(await noRecoveryRoundUnderway(groupPk))) {
+      return false;
+    }
+
     window.log.warn(
       `ConfigRecovery: no device here can restore the keys for ${ed25519Str(groupPk)} — rekeying`
     );
@@ -141,6 +159,9 @@ async function forceRekeyIfPossible(
  * reporting a collision until it is, and a second rekey made in that time collides with the first
  * if the first was already pushed. Whether a rekey is needed is worked out again from the keys held
  * each time, so once the pending rekey loads, libSession asks again only if one is still needed.
+ *
+ * The rekey waits for a recovery round running for the group, as `noRecoveryRoundUnderway`
+ * describes.
  */
 async function rekeyIfLibSessionAsks(groupPk: GroupPubkeyType): Promise<boolean> {
   try {
@@ -151,6 +172,9 @@ async function rekeyIfLibSessionAsks(groupPk: GroupPubkeyType): Promise<boolean>
       return false;
     }
     if (!(await MetaGroupWrapperActions.keysNeedsRekey(groupPk))) {
+      return false;
+    }
+    if (!(await noRecoveryRoundUnderway(groupPk))) {
       return false;
     }
 

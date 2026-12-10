@@ -301,6 +301,44 @@ describe('ConfigRecovery force rekey', () => {
     ).to.be.true;
   });
 
+  /** This holds the wait for running recovery rounds open until the returned function is called. */
+  function aRecoveryRoundIsRunning() {
+    let roundEnds: () => void = () => {};
+    const roundEnded = new Promise<void>(resolve => {
+      roundEnds = resolve;
+    });
+    Sinon.stub(ConfigRecovery, 'waitForNoRecoveryRound').returns(roundEnded);
+    return roundEnds;
+  }
+
+  it('waits for a running recovery round before it rekeys', async () => {
+    stubWarranted();
+    levelNow();
+    const roundEnds = aRecoveryRoundIsRunning();
+
+    const rekeyed = ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk, 'failed');
+    await sleepFor(10);
+    expect(rekeyStub.called, 'no rekey while the round runs').to.be.false;
+
+    roundEnds();
+    expect(await rekeyed).to.be.true;
+    expect(rekeyStub.calledOnceWith(groupPk), 'the rekey is made once the round ends').to.be.true;
+  });
+
+  it('makes no rekey after waiting for a recovery round if a newer poll has begun', async () => {
+    stubWarranted();
+    levelNow();
+    const roundEnds = aRecoveryRoundIsRunning();
+
+    const rekeyed = ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk, 'failed');
+    await sleepFor(10);
+    ConfigRecovery.beginPollForSwarm(groupPk);
+    roundEnds();
+
+    expect(await rekeyed).to.be.false;
+    expect(rekeyStub.called).to.be.false;
+  });
+
   it("another swarm's poll does not make this swarm's mark stale", async () => {
     // The poll token is per swarm. A global one would refuse every rekey on a device polling more
     // than one swarm, since some other poll almost always starts between this mark and this rekey.
