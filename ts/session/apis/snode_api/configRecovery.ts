@@ -757,15 +757,20 @@ async function groupConfigsNeedingRestore(groupPk: GroupPubkeyType, missingHashe
         // Re-examining it each round costs no network call.
         missingKeysHashes.forEach(hash => coveredHashes.add(hash));
         keysUnrecoverableHere = allKeysMissing;
-        // A hash the backfill has given up on is settled as far as the log goes: it is the expected
-        // end state after a rekey, and logging it would repeat on every level poll for good. It is
+        // A hash the backfill has given up on, or one whose bytes libSession drops by its retention
+        // rules, is settled as far as the log goes: this device can do nothing more about it, and
+        // logging it would repeat on every level poll for good. The backfill never asks for an
+        // unretained hash, so it never gives up on one and both have to be left out here. Either is
         // still covered, because settling it would take it out of the evidence above and clear the
         // banner on the next poll.
         const givenUp = givenUpKeysHashes(groupPk);
-        const notGivenUp = missingKeysHashes.filter(hash => !givenUp.has(hash));
-        if (notGivenUp.length) {
+        const unretained = new Set(await MetaGroupWrapperActions.keysUnretainedHashes(groupPk));
+        const stillLogged = missingKeysHashes.filter(
+          hash => !givenUp.has(hash) && !unretained.has(hash)
+        );
+        if (stillLogged.length) {
           window.log.warn(
-            `ConfigRecovery: ${notGivenUp.length} GroupKeys hash(es) missing for ${ed25519Str(groupPk)} and no retained bytes for them — cannot repair from here`
+            `ConfigRecovery: ${stillLogged.length} GroupKeys hash(es) missing for ${ed25519Str(groupPk)} and no retained bytes for them — cannot repair from here`
           );
         }
       } else {

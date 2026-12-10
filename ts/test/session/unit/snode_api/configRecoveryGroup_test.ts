@@ -220,6 +220,32 @@ describe('ConfigRecovery (groups)', () => {
     expect(sendStub.called, 'nothing held, so nothing to send').to.be.false;
   });
 
+  it('a missing keys hash libSession lists as unretained is not logged as unrepairable', async () => {
+    // libSession drops the bytes of an older generation's keys message on purpose, so no device can
+    // put it back once the swarm loses it, and the backfill never asks for it.
+    const unretainedHash = 'keyshash2';
+    stubGroup({ retainedKeyMessages: {}, keysHashes: [KEYS_HASH, unretainedHash] });
+    (MetaGroupWrapperActions.keysUnretainedHashes as unknown as Sinon.SinonStub).resolves([
+      unretainedHash,
+    ]);
+    stubExpiredFlag();
+    detectMissing([KEYS_HASH, unretainedHash]);
+    ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+    const warn = Sinon.spy(window.log, 'warn');
+
+    await ConfigRecovery.recoverIfNeeded(groupPk);
+
+    const unrepairable = warn
+      .getCalls()
+      .map(c => String(c.args[0]))
+      .filter(line => line.includes('cannot repair from here'));
+    expect(
+      unrepairable,
+      'only the hash libSession does not list as unretained is logged'
+    ).to.have.length(1);
+    expect(unrepairable[0]).to.match(/^ConfigRecovery: 1 GroupKeys hash/);
+  });
+
   it('every GroupKeys hash missing but the bytes ARE held — re-store them', async () => {
     // This pins BYTES-HELD as the term, not the missing-ness: the no-bytes test above has the
     // identical missing set and does nothing. The only difference between them is the retained map.
