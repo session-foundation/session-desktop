@@ -45,10 +45,6 @@ function StrengthCriteria(opts: { isMet: boolean } & WithTrArgs) {
   );
 }
 
-/** English only for now: goes through Crowdin before this is released, then becomes a token. */
-const passwordForgetWarning =
-  "If you forget this password, it can't be reset. You'd have to clear this device and load your account again with your recovery password, and the messages and attachments on this device would be deleted.";
-
 const StyledForgetWarning = styled.div`
   display: flex;
   align-items: flex-start;
@@ -354,7 +350,7 @@ export function EditPasswordSettingsPage(modalState: {
               iconSize="small"
               iconColor="var(--warning-color)"
             />
-            <span>{passwordForgetWarning}</span>
+            <span>{tr('passwordForgetWarning')}</span>
           </StyledForgetWarning>
         )}
       </PanelButtonGroup>

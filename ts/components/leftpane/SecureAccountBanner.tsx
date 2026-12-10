@@ -28,29 +28,6 @@ import {
   type SecureAccountPage,
 } from './secureAccountBannerState';
 
-/**
- * English only for now: these go through Crowdin before this is released, and then become tokens.
- */
-const copy = {
-  title: 'Secure your account',
-  setAppPassword: 'Set an app password',
-  recoveryDescription:
-    "If you lose this device and haven't saved your recovery password, your account is gone for good. Saving it takes a minute.",
-  passwordDescription:
-    "Right now, anything that can read this computer's files, like another app, malware or a backup, could read your messages. Set a password to lock them.",
-  passwordKeychainDescription:
-    "Your messages on this computer are locked with your system's keychain. A password adds a lock only you know, asked for each time Session starts.",
-  passwordFilesOnlyDescription:
-    "Your messages on this computer are locked with your system's keychain, which stops someone with a copy of your files but not other apps or malware on this computer. A password adds a lock only you know.",
-  saveRecoveryFirst: "Save your recovery password first: a forgotten app password can't be reset.",
-  skipTitle: 'Continue without a password?',
-  skipRemind:
-    "We'll remind you once more in 30 days. You can set a password at any time in Settings → Privacy.",
-  skipNoRemind:
-    "We won't remind you again. You can set a password at any time in Settings → Privacy.",
-  dontRemindMe: "Don't Remind Me",
-};
-
 const StyledBanner = styled.div`
   background: var(--background-secondary-color);
   display: flex;
@@ -172,9 +149,11 @@ function readInputs(recoveryPasswordDone: boolean): SecureAccountInputs {
  */
 function keychainDescription(keySealed: boolean) {
   if (!keySealed) {
-    return copy.passwordDescription;
+    return tr('secureAccountPasswordDescription');
   }
-  return isMacOS() ? copy.passwordKeychainDescription : copy.passwordFilesOnlyDescription;
+  return isMacOS()
+    ? tr('secureAccountPasswordKeychainDescription')
+    : tr('secureAccountPasswordFilesOnlyDescription');
 }
 
 /**
@@ -235,10 +214,10 @@ export const SecureAccountBanner = () => {
     return (
       <StyledBanner data-testid="secure-account-banner" data-page="skip-app-password">
         <Flex $container={true} $flexDirection="column" $padding="var(--margins-md)">
-          <StyledTitle>{copy.skipTitle}</StyledTitle>
+          <StyledTitle>{tr('secureAccountSkipTitle')}</StyledTitle>
           <SpacerSM />
           <StyledDescription>
-            {lastReminder ? copy.skipNoRemind : copy.skipRemind}
+            {lastReminder ? tr('secureAccountSkipNoRemind') : tr('secureAccountSkipRemind')}
           </StyledDescription>
           <SpacerMD />
           <SessionButton
@@ -250,7 +229,7 @@ export const SecureAccountBanner = () => {
           />
           <SpacerSM />
           <SessionButton
-            text={lastReminder ? copy.dontRemindMe : tr('remindMeLater')}
+            text={lastReminder ? tr('dontRemindMe') : tr('remindMeLater')}
             onClick={snooze}
             buttonType={SessionButtonType.Simple}
             buttonColor={SessionButtonColor.TextPrimary}
@@ -275,7 +254,7 @@ export const SecureAccountBanner = () => {
             iconSize="small"
             iconColor="var(--warning-color)"
           />
-          <StyledTitle>{copy.title}</StyledTitle>
+          <StyledTitle>{tr('secureAccountTitle')}</StyledTitle>
           {onRecoveryPage && passwordPending ? (
             <SessionLucideIconButton
               ariaLabel="Next step"
@@ -313,18 +292,18 @@ export const SecureAccountBanner = () => {
           />
           <Step
             dataTestId="secure-account-step-app-password"
-            text={copy.setAppPassword}
+            text={tr('secureAccountSetAppPassword')}
             state={inputs.hasAppPassword ? 'done' : onRecoveryPage ? 'todo' : 'current'}
           />
         </StyledChecklist>
         <SpacerSM />
         <StyledDescription>
-          {onRecoveryPage ? copy.recoveryDescription : keychainDescription(keySealed)}
+          {onRecoveryPage ? tr('secureAccountRecoveryDescription') : keychainDescription(keySealed)}
         </StyledDescription>
         {!onRecoveryPage && !recoveryPasswordDone ? (
           <>
             <SpacerSM />
-            <StyledDescription>{copy.saveRecoveryFirst}</StyledDescription>
+            <StyledDescription>{tr('secureAccountSaveRecoveryFirst')}</StyledDescription>
           </>
         ) : null}
         <SpacerMD />
