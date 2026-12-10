@@ -405,10 +405,20 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
     const contact = { hash: 'h1', expiration: 1, data: 'x', timestamp: 1 };
     let mergeHandler: Sinon.SinonStub;
     let now: number;
+    /** what Storage holds; it outlives resetForTesting, which stands in for a restart */
+    let stored: Record<string, unknown>;
 
     beforeEach(() => {
       now = 1_700_000_000_000;
       ConfigRecovery.setNowForTesting(() => now);
+      stored = {};
+      TestUtils.stubStorage('get').callsFake((key: string) => stored[key] as any);
+      TestUtils.stubStorage('put').callsFake(async (key: string, value: unknown) => {
+        stored[key] = value;
+      });
+      TestUtils.stubStorage('remove').callsFake(async (key: string) => {
+        delete stored[key];
+      });
       // The cursor is kept per snode, and a snode not polled before has none, so a poll that
       // reached one would fetch from the start anyway. Every poll asks the same snodes here.
       (SnodePool.getSwarmFor as unknown as Sinon.SinonStub).resolves(generateFakeSnodes(2));
@@ -461,6 +471,66 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
         'nor does time passing without a poll'
       ).to.be.false;
       expect(sendStub.called, 'and nothing is re-stored').to.be.false;
+    });
+
+    /** Recovery state is lost and rebuilt from storage; the cursors stay where they were. */
+    function restart() {
+      ConfigRecovery.resetForTesting();
+      ConfigRecovery.setNowForTesting(() => now);
+      ConfigRecovery.recordDetection(ourNumber, {
+        status: 'conclusive',
+        missingHashes: [missingHash],
+      });
+    }
+
+    function storedFailedRefetches() {
+      const record = stored[`configRecoveryPendingRefetch-${ourNumber}`];
+      return typeof record === 'string' ? JSON.parse(record).failedRefetches : undefined;
+    }
+
+    it('a swarm withdrawn before a restart stays withdrawn, and re-fetches on its first poll', async () => {
+      await poll();
+      await poll();
+      expect(lastPollFetchedConfigFromStart(), 'PREMISE: a re-fetch was made').to.be.true;
+      expect(storedFailedRefetches(), 'PREMISE: the failed re-fetch is stored').to.be.eq(1);
+
+      // The cursors are past the message that failed, so a poll from them comes back empty and
+      // would look level without it.
+      restart();
+      now += 60 * 1000;
+      await poll();
+      expect(
+        lastPollFetchedConfigFromStart(),
+        'the first poll after a restart re-fetches, though the backoff has not passed'
+      ).to.be.true;
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'still withdrawn').to.be.false;
+      expect(storedFailedRefetches(), 'and the count of failed re-fetches carries on').to.be.eq(2);
+
+      restart();
+      mergeHandler.resolves(true);
+      await poll();
+      expect(lastPollFetchedConfigFromStart(), 'PREMISE: re-fetched after the second restart').to.be
+        .true;
+      expect(
+        mergeHandler.lastCall.args[0].map((m: any) => m.hash),
+        'the message that failed is merged again'
+      ).to.be.deep.eq(['h1']);
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'which ends the withdrawal').to
+        .be.true;
+      expect(storedFailedRefetches(), 'and the stored record').to.be.undefined;
+      expect(sendStub.called, 'so recovery runs').to.be.true;
+    });
+
+    it('a removed group keeps no stored re-fetch', async () => {
+      const groupPk = TestUtils.generateFakeClosedGroupV2PkStr();
+      ConfigRecovery.markMergeIncompleteForSwarm(groupPk);
+      expect(stored[`configRecoveryPendingRefetch-${groupPk}`], 'PREMISE: the withdrawal is stored')
+        .to.not.be.undefined;
+
+      await ConfigRecovery.forgetGroup(groupPk);
+      expect(stored[`configRecoveryPendingRefetch-${groupPk}`]).to.be.undefined;
+      ConfigRecovery.resetForTesting();
+      expect(ConfigRecovery.configRefetchIsDue(groupPk), 'nothing is reloaded').to.be.false;
     });
 
     it('the poll after a failed merge fetches the config namespaces from the start, merges them, and is level', async () => {

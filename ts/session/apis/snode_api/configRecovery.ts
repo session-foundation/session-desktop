@@ -79,10 +79,11 @@ type AccountPubkey = PubkeyType | GroupPubkeyType;
  */
 
 /**
- * None of this state is persisted, deliberately rather than merely unimplemented, except the keys
- * backfill's give-up record (`KeysBackfillFailures` below), which only stops a fetch and never
- * authorises anything. The level-with-swarm rule asks what has happened since this process started,
- * so a verdict reloaded from disk would be answering that question about a previous run.
+ * None of this state is persisted, deliberately rather than merely unimplemented, except two
+ * records that only hold something back and never authorise anything: the keys backfill's give-up
+ * record (`KeysBackfillFailures` below), and a swarm's pending re-fetch after a failed merge. The
+ * level-with-swarm rule asks what has happened since this process started, so a verdict reloaded
+ * from disk would be answering that question about a previous run.
  *
  * The scoping is NOT uniform across these declarations, though it reads as if it should be and it
  * once was — the two Sets below are session-scoped, `hashSettledAt` is time-bounded.
@@ -126,12 +127,15 @@ const swarmsLevelWithLocalState = new Map<AccountPubkey, number>();
 const currentPollToken = new Map<AccountPubkey, number>();
 /**
  * pubkey -> the re-fetches made for a swarm withdrawn after a failed merge: how many in a row did
- * not make it level, and when the last one was made. See markMergeIncompleteForSwarm.
+ * not make it level, and when the last one was made. See markMergeIncompleteForSwarm. Read it
+ * through pendingRefetch, which loads the stored record.
  */
 const swarmsWithIncompleteMerge = new Map<
   AccountPubkey,
   { failedRefetches: number; lastRefetchAt: number }
 >();
+/** the swarms whose stored pending re-fetch has been read in this process */
+const pendingRefetchLoaded = new Set<AccountPubkey>();
 /**
  * hash -> when it was settled, for either of two reasons that must not be conflated with a FAILED
  * store, which stays retryable:
@@ -297,7 +301,7 @@ function beginPollForSwarm(pubkey: AccountPubkey) {
 }
 
 function markLocalStateLevelWithSwarm(pubkey: AccountPubkey) {
-  if (swarmsWithIncompleteMerge.has(pubkey)) {
+  if (pendingRefetch(pubkey)) {
     // withdrawn until a re-fetch makes it level — see markMergeIncompleteForSwarm
     return;
   }
@@ -315,21 +319,66 @@ function markLocalStateLevelWithSwarm(pubkey: AccountPubkey) {
  * the cursor only on a successful merge — that would re-fetch a permanently unmergeable message on
  * every poll.
  *
- * Withdrawn, the swarm gets no recovery round and no rekey, so it has to be able to come back
- * without a restart, and a restart would only forget the withdrawal without fetching what was
- * missed. So the poll after the failure fetches the swarm's config namespaces from the start and
- * merges all of them again, and only such a poll that is level ends the withdrawal. Merging config
- * already merged changes nothing and is reported as merged. A re-fetch that is not level waits for
- * the next one by the recovery backoff. Most failures are temporary, like an info message encrypted with a
- * key not loaded yet, and a message that can never merge stops being fetched once it expires or is
- * replaced, so the retries end. Message namespaces are never fetched from the start, so no message
- * is handled twice.
+ * Withdrawn, the swarm gets no recovery round and no rekey, so it has to be able to come back.
+ * The poll after the failure fetches the swarm's config namespaces from the start and merges all
+ * of them again, and only such a poll that is level ends the withdrawal. Merging config already
+ * merged changes nothing and is reported as merged. A re-fetch that is not level waits for the
+ * next one by the recovery backoff. Most failures are temporary, like an info message encrypted
+ * with a key not loaded yet, and a message that can never merge stops being fetched once it
+ * expires or is replaced, so the retries end. Message namespaces are never fetched from the
+ * start, so no message is handled twice.
+ *
+ * The withdrawal is stored until a re-fetch ends it, because the cursors are stored too: after a
+ * restart, a poll from them would look clean without the message that failed. A swarm loaded
+ * withdrawn re-fetches on its first poll, and its count of failed re-fetches carries on.
  */
 function markMergeIncompleteForSwarm(pubkey: AccountPubkey) {
-  if (!swarmsWithIncompleteMerge.has(pubkey)) {
+  if (!pendingRefetch(pubkey)) {
     swarmsWithIncompleteMerge.set(pubkey, { failedRefetches: 0, lastRefetchAt: 0 });
+    void savePendingRefetch(pubkey);
   }
   swarmsLevelWithLocalState.delete(pubkey);
+}
+
+function pendingRefetchStorageKey(pubkey: AccountPubkey) {
+  return `configRecoveryPendingRefetch-${pubkey}`;
+}
+
+/** this swarm's pending re-fetch, read from storage the first time it is asked for */
+function pendingRefetch(pubkey: AccountPubkey) {
+  if (!pendingRefetchLoaded.has(pubkey)) {
+    pendingRefetchLoaded.add(pubkey);
+    try {
+      const stored = Storage.get(pendingRefetchStorageKey(pubkey));
+      const parsed = typeof stored === 'string' ? JSON.parse(stored) : undefined;
+      const failedRefetches = parsed?.failedRefetches;
+      if (Number.isInteger(failedRefetches) && failedRefetches >= 0) {
+        // when the last re-fetch was made is not stored, so the first poll makes the next one
+        swarmsWithIncompleteMerge.set(pubkey, { failedRefetches, lastRefetchAt: 0 });
+      }
+    } catch (e) {
+      window.log.warn(
+        `ConfigRecovery: could not read the pending re-fetch for ${ed25519Str(pubkey)}: ${e.message}`
+      );
+    }
+  }
+  return swarmsWithIncompleteMerge.get(pubkey);
+}
+
+async function savePendingRefetch(pubkey: AccountPubkey) {
+  const refetches = swarmsWithIncompleteMerge.get(pubkey);
+  const key = pendingRefetchStorageKey(pubkey);
+  try {
+    if (refetches) {
+      await Storage.put(key, JSON.stringify({ failedRefetches: refetches.failedRefetches }));
+    } else {
+      await Storage.remove(key);
+    }
+  } catch (e) {
+    window.log.warn(
+      `ConfigRecovery: could not save the pending re-fetch for ${ed25519Str(pubkey)}: ${e.message}`
+    );
+  }
 }
 
 /**
@@ -337,7 +386,7 @@ function markMergeIncompleteForSwarm(pubkey: AccountPubkey) {
  * withdrawn swarm: the first time on the poll after the failure, then by the recovery backoff.
  */
 function configRefetchIsDue(pubkey: AccountPubkey) {
-  const refetches = swarmsWithIncompleteMerge.get(pubkey);
+  const refetches = pendingRefetch(pubkey);
   if (!refetches) {
     return false;
   }
@@ -350,18 +399,19 @@ function configRefetchIsDue(pubkey: AccountPubkey) {
  * withdrawal; any other waits longer before the next re-fetch.
  */
 function recordConfigRefetch(pubkey: AccountPubkey, levelWithSwarm: boolean) {
-  const refetches = swarmsWithIncompleteMerge.get(pubkey);
+  const refetches = pendingRefetch(pubkey);
   if (!refetches) {
     return;
   }
   if (levelWithSwarm) {
     swarmsWithIncompleteMerge.delete(pubkey);
-    return;
+  } else {
+    swarmsWithIncompleteMerge.set(pubkey, {
+      failedRefetches: refetches.failedRefetches + 1,
+      lastRefetchAt: nowMs(),
+    });
   }
-  swarmsWithIncompleteMerge.set(pubkey, {
-    failedRefetches: refetches.failedRefetches + 1,
-    lastRefetchAt: nowMs(),
-  });
+  void savePendingRefetch(pubkey);
 }
 
 function localStateIsLevelWithSwarm(pubkey: AccountPubkey) {
@@ -1255,6 +1305,7 @@ function resetForTesting() {
   swarmsLevelWithLocalState.clear();
   currentPollToken.clear();
   swarmsWithIncompleteMerge.clear();
+  pendingRefetchLoaded.clear();
   recoveryAttemptsBySwarm.clear();
   hashSettledAt.clear();
   missingHashesByPubkey.clear();
@@ -1367,10 +1418,13 @@ async function adminWithEveryKeysHashMissing(groupPk: GroupPubkeyType) {
   return detectionSaysEveryKeysHashMissing(groupPk, byConfig.groupKeys);
 }
 
-/** the group is gone from this device, so nothing would ever clear its backfill record */
+/** the group is gone from this device, so nothing would ever clear its stored records */
 async function forgetGroup(groupPk: GroupPubkeyType) {
   keysBackfillFailuresByGroup.delete(groupPk);
   keysBackfillStartedAt.delete(groupPk);
+  swarmsWithIncompleteMerge.delete(groupPk);
+  pendingRefetchLoaded.add(groupPk);
+  await savePendingRefetch(groupPk);
   try {
     await Storage.remove(keysBackfillFailuresStorageKey(groupPk));
   } catch (e) {
