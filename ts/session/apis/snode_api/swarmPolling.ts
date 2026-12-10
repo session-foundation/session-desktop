@@ -470,6 +470,7 @@ export class SwarmPolling {
               groupPk,
               ourPk,
               sodium,
+              storedAtMs: revokedMessage.storedAt,
             });
           } catch (e) {
             window.log.warn('SwarmPolling: handleLibSessionMessage failed with:', e.message);
