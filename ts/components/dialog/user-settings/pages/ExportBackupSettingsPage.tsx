@@ -23,6 +23,7 @@ const copy = {
   heading: 'Back up this device',
   description:
     'Saves a folder with your messages and attachments from this device, locked with your app password. To load it again, on this computer or another one, use Restore Backup when setting up Session Desktop.',
+  keepSafe: 'Keep this folder safe: anyone with it and your app password can access your account.',
   desktopOnly: 'Backups only work with Session Desktop, not the mobile apps.',
   passwordPlaceholder: 'Enter your app password',
   export: 'Export',
@@ -32,7 +33,7 @@ const copy = {
   saved: 'Backup saved to:',
 };
 
-const StyledDesktopOnly = styled.p`
+const StyledWarning = styled.p`
   margin: 0;
   font-size: var(--font-size-sm);
   line-height: 1.4;
@@ -121,7 +122,8 @@ export function ExportBackupSettingsPage(modalState: UserSettingsModalState) {
           subTextDataTestId="invalid-data-testid"
         />
         <Flex $container={true} $flexDirection="column" $flexGap="var(--margins-sm)">
-          <StyledDesktopOnly>{copy.desktopOnly}</StyledDesktopOnly>
+          <StyledWarning>{copy.keepSafe}</StyledWarning>
+          <StyledWarning>{copy.desktopOnly}</StyledWarning>
           <SimpleSessionInput
             type="password"
             padding="var(--margins-sm) var(--margins-md)"
