@@ -17,6 +17,7 @@ import Sinon from 'sinon';
 import {
   BACKUP_MANIFEST,
   BackupError,
+  backupFailedForSpace,
   installBackup,
   readBackup,
   writeBackup,
@@ -250,6 +251,40 @@ describe('backup', () => {
       'attachments.noindex/ab/abcd',
       'sql/db.sqlite',
     ]);
+  });
+
+  describe('a failed export', () => {
+    function stubFreeBytes(free: number) {
+      Sinon.stub(fsPromises, 'statfs').resolves({ bavail: free, bsize: 1 } as any);
+    }
+
+    beforeEach(() => {
+      mkdirSync(path.join(userData, 'sql'));
+      writeFileSync(path.join(userData, 'sql', 'db.sqlite'), 'x'.repeat(1000));
+    });
+
+    it('is out of space when a write says so', async () => {
+      const error = Object.assign(new Error('full'), { code: 'ENOSPC' });
+      expect(await backupFailedForSpace({ error, destination, userDataPath: userData })).to.eq(
+        true
+      );
+    });
+
+    it('is out of space when the database export fails with less room than the database', async () => {
+      stubFreeBytes(999);
+      const error = new Error('SQLITE_FULL');
+      expect(await backupFailedForSpace({ error, destination, userDataPath: userData })).to.eq(
+        true
+      );
+    });
+
+    it('is not out of space when there is room for the database', async () => {
+      stubFreeBytes(10_000);
+      const error = new Error('something else');
+      expect(await backupFailedForSpace({ error, destination, userDataPath: userData })).to.eq(
+        false
+      );
+    });
   });
 
   describe('attachment paths', () => {

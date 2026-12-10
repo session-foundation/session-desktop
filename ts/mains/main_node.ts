@@ -92,6 +92,7 @@ import { getAttachmentsPath } from '../shared/attachments/shared_attachments';
 import {
   BackupError,
   backupDatabasePath,
+  backupFailedForSpace,
   installBackup,
   readBackup,
   writeBackup,
@@ -1268,10 +1269,11 @@ ipc.handle('backup-export', async (_event, password: unknown): Promise<BackupExp
   if (!destination) {
     return { result: 'cancelled' };
   }
+  const userDataPath = getRealPath(app.getPath('userData'));
   try {
     const folder = await writeBackup({
       destination,
-      userDataPath: getRealPath(app.getPath('userData')),
+      userDataPath,
       appVersion: app.getVersion(),
       schemaVersion: sqlNode.getSchemaVersion(),
       exportDatabase: file => sqlNode.exportDatabaseWithPassword(file, password),
@@ -1283,7 +1285,7 @@ ipc.handle('backup-export', async (_event, password: unknown): Promise<BackupExp
     return {
       result: 'failed',
       message: e instanceof Error ? e.message : String(e),
-      noSpace: e?.code === 'ENOSPC' || e?.code === 'EDQUOT',
+      noSpace: await backupFailedForSpace({ error: e, destination, userDataPath }),
     };
   }
 });

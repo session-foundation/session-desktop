@@ -10,6 +10,7 @@ import {
   rename,
   rm,
   stat,
+  statfs,
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
@@ -200,6 +201,42 @@ export async function writeBackup({
   } catch (e) {
     await rm(building, { recursive: true, force: true });
     throw e;
+  }
+}
+
+/**
+ * Whether a failed backup failed for lack of space where it was being saved. File writes say so
+ * (ENOSPC, EDQUOT), but SQLCipher's export throws a plain error, so the free space is also compared
+ * with the size of the database being exported.
+ */
+export async function backupFailedForSpace({
+  error,
+  destination,
+  userDataPath,
+}: {
+  error: unknown;
+  destination: string;
+  userDataPath: string;
+}) {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  if (code === 'ENOSPC' || code === 'EDQUOT') {
+    return true;
+  }
+  try {
+    const database = path.join(userDataPath, DATABASE_FILE);
+    let needed = 0;
+    for (const suffix of ['', '-wal']) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        needed += (await stat(`${database}${suffix}`)).size;
+      } catch (e) {
+        // No WAL file: nothing to add.
+      }
+    }
+    const { bavail, bsize } = await statfs(destination);
+    return bavail * bsize < needed;
+  } catch (e) {
+    return false;
   }
 }
 
