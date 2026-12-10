@@ -206,28 +206,45 @@ function exportDatabaseWithPassword(file: string, password: string) {
   }
 }
 
+export type BackupDatabaseCheck =
+  | { result: 'ok'; schemaVersion: number }
+  | { result: 'missing' }
+  | { result: 'wrong-password' };
+
 /**
- * The migration version recorded in the database at `file`, or undefined when `password` doesn't
- * open it. Leaves an existing file as it is; a missing one is not created.
+ * Whether `password` opens the backup's database at `file`, and if so the migration version that
+ * database records. Never leaves a file behind that wasn't there.
  */
-function getBackupSchemaVersion(file: string, password: string): number | undefined {
-  // Opening a path that doesn't exist creates an empty database, which any password opens.
-  if (!fs.existsSync(file)) {
-    return undefined;
+function checkBackupDatabase(file: string, password: string): BackupDatabaseCheck {
+  const before = fs.statSync(file, { throwIfNoEntry: false });
+  if (!before) {
+    return { result: 'missing' };
   }
   let db: Database | undefined;
+  let check: BackupDatabaseCheck;
   try {
     db = new SQL(file);
     db.pragma(`key = ${sqlKeyValue(password)}`);
     const row = db
       .prepare('SELECT MAX(version) AS version FROM loki_schema;')
       .get<{ version?: number }>();
-    return row?.version ?? 0;
+    check = { result: 'ok', schemaVersion: row?.version ?? 0 };
   } catch (e) {
-    return undefined;
+    check = { result: 'wrong-password' };
   } finally {
     db?.close();
   }
+  // The driver can't open read only, and opening a path that doesn't exist creates an empty
+  // database, which any password opens. So a new empty file in place of the one checked above
+  // means the backup's database went missing in between: remove what was created.
+  const after = fs.statSync(file, { throwIfNoEntry: false });
+  if (!after || after.ino !== before.ino) {
+    if (after?.size === 0) {
+      fs.rmSync(file, { force: true });
+    }
+    return { result: 'missing' };
+  }
+  return check;
 }
 
 let databaseFilePath: string | undefined;
@@ -2745,7 +2762,7 @@ export const sqlNode = {
   setSQLPassword,
   getSchemaVersion,
   exportDatabaseWithPassword,
-  getBackupSchemaVersion,
+  checkBackupDatabase,
   getDBCreationTimestampMs,
 
   getPasswordHash,

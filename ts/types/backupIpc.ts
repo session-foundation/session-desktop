@@ -13,5 +13,5 @@ export type BackupChooseResult =
 
 export type BackupRestoreResult =
   | { result: 'restarting' }
-  | { result: 'wrong-password' | 'newer-version' | 'not-chosen' | 'has-account' }
+  | { result: 'wrong-password' | 'incomplete' | 'newer-version' | 'not-chosen' | 'has-account' }
   | { result: 'failed'; message: string };

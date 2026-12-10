@@ -42,6 +42,12 @@ const StyledStatus = styled.p<{ $error?: boolean }>`
   color: ${props => (props.$error ? 'var(--danger-color)' : 'var(--text-secondary-color)')};
 `;
 
+const restoreErrors: Partial<Record<BackupRestoreResult['result'], string>> = {
+  'wrong-password': copy.wrongPassword,
+  incomplete: copy.invalid.incomplete,
+  'newer-version': copy.invalid['newer-version'],
+};
+
 type Chosen = { folder: string; createdAt: string };
 
 /** Checking reads every file of the backup, and restoring copies them: both take a while. */
@@ -92,13 +98,7 @@ export const RestoreBackup = () => {
         setRestarting(true);
         return;
       }
-      setError(
-        answer.result === 'wrong-password'
-          ? copy.wrongPassword
-          : answer.result === 'newer-version'
-            ? copy.invalid['newer-version']
-            : copy.failed
-      );
+      setError(restoreErrors[answer.result] ?? copy.failed);
     } catch (e) {
       setError(copy.failed);
     } finally {

@@ -1322,15 +1322,19 @@ ipc.handle(
     if (sqlNode.getItemById('number_id')) {
       return { result: 'has-account' };
     }
-    const backupVersion =
-      typeof password === 'string'
-        ? sqlNode.getBackupSchemaVersion(backupDatabasePath(folder), password)
-        : undefined;
-    if (backupVersion === undefined) {
+    if (typeof password !== 'string') {
+      return { result: 'wrong-password' };
+    }
+    const check = sqlNode.checkBackupDatabase(backupDatabasePath(folder), password);
+    if (check.result === 'missing') {
+      // Deleted since the backup was chosen: the folder changed, not the password.
+      return { result: 'incomplete' };
+    }
+    if (check.result === 'wrong-password') {
       return { result: 'wrong-password' };
     }
     // What the database records, not the manifest, which anyone with the folder can edit.
-    if (backupVersion > sqlNode.getSchemaVersion()) {
+    if (check.schemaVersion > sqlNode.getSchemaVersion()) {
       return { result: 'newer-version' };
     }
     const userDataPath = getRealPath(app.getPath('userData'));
