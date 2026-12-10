@@ -611,6 +611,13 @@ export class SwarmPolling {
       // overlapping rounds internally, which voiding it here is what makes necessary.
       void ConfigRecovery.recoverIfNeeded(pubkey);
 
+      // A rekey libSession asks for is made only at this point, because only now is it known that
+      // the merge took in this poll's members messages along with its keys messages. It does not
+      // throw.
+      if (PubKey.is03Pubkey(pubkey)) {
+        await ConfigRecoveryForceRekey.rekeyIfLibSessionAsks(pubkey);
+      }
+
       // The keys backfill runs PROACTIVELY, beside recovery rather than inside it. Recovery acts on
       // a hash the swarm has LOST; the backfill acts on a hash the swarm still HAS but whose bytes
       // we never retained. Hanging it off the detection path would be nearly useless — by the time

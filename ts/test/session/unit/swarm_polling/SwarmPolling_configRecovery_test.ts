@@ -1003,6 +1003,223 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
     });
   });
 
+  describe('a group poll that makes libSession ask an admin to rekey', () => {
+    // libSession asks an admin to rekey once the supplementals against the newest generation
+    // outweigh that generation's full rekey. The group and the wrappers are real; only the network
+    // and the worker boundary are stubbed.
+    const storedAt = 1_700_000_000_000;
+    let groupPk: GroupPubkeyType;
+    let groupSecretKey: Uint8Array;
+    let adminKeys: Awaited<ReturnType<typeof TestUtils.generateUserKeyPairs>>;
+    let invitedKeys: Awaited<ReturnType<typeof TestUtils.generateUserKeyPairs>>;
+    let device: MetaGroupWrapperNode;
+    let queueStub: Sinon.SinonStub;
+    /** This holds the poll's response for each config namespace, as wire items. */
+    let fetched: Partial<Record<SnodeNamespaces, { code?: number; messages: Array<unknown> }>>;
+    /** These are what the other admin device stored, in the order it stored them. */
+    let swarm: {
+      rekey: unknown;
+      info: unknown;
+      members: unknown;
+      supplementals: Array<unknown>;
+      membersWithInvited: unknown;
+      invitedSupplemental: unknown;
+    };
+
+    const item = (hash: string, data: Uint8Array) => ({
+      hash,
+      data: fromArrayBufferToBase64(data),
+      timestamp: storedAt,
+      expiration: 2e12,
+    });
+
+    function wrapperFor(secretKey: Uint8Array | null, userSecretKey: Uint8Array) {
+      return new MetaGroupWrapperNode({
+        groupEd25519Pubkey: toFixedUint8ArrayOfLength(HexString.fromHexString(groupPk.slice(2)), 32)
+          .buffer,
+        groupEd25519Secretkey: secretKey,
+        metaDumped: null,
+        userEd25519Secretkey: toFixedUint8ArrayOfLength(userSecretKey, 64).buffer,
+      });
+    }
+
+    /** This runs one poll, and the recovery round it sets off, to the end. */
+    async function poll() {
+      await swarmPolling.pollOnceForKey([groupPk, ConversationTypeEnum.GROUPV2]);
+      await ConfigRecovery.waitForRecoveryForTesting(groupPk);
+    }
+
+    /** This is the generation the invited member reads from the rekey the device has pending. */
+    function generationTheInvitedMemberGets() {
+      const invited = wrapperFor(null, invitedKeys.ed25519KeyPair.privateKey);
+      invited.loadKeyMessage('newrekeyhash', device.push().groupKeys!.data, storedAt);
+      return invited.keyGetCurrentGen();
+    }
+
+    /** This makes the device under test an admin, or a member when `asMember` is set. */
+    function routeWorkerCallsTo(asMember = false) {
+      device = asMember
+        ? wrapperFor(null, invitedKeys.ed25519KeyPair.privateKey)
+        : wrapperFor(groupSecretKey, adminKeys.ed25519KeyPair.privateKey);
+      const group = { pubkeyHex: groupPk, secretKey: null, authData: new Uint8Array(100) };
+      const answers: Record<string, unknown> = {
+        activeHashes: [],
+        activeHashesByConfig: { groupInfo: [], groupMember: [], groupKeys: [] },
+        activeKeyMessages: {},
+        needsPush: false,
+        infoGet: { isDestroyed: false },
+        memberGetAllPendingRemovals: [],
+        memberGet: null,
+        keysAdmin: false,
+        memberGetAll: [],
+        keyGetAll: [],
+        getGroup: group,
+      };
+      const routed = new Set(['metaMerge', 'keysNeedsRekey', 'keyRekey']);
+      (libsessionWorker.callLibSessionWorker as unknown as Sinon.SinonStub).callsFake(
+        async ([, fn, ...args]: any) =>
+          routed.has(fn) ? (device as any)[fn](...args) : answers[fn]
+      );
+      (
+        libsessionWorker.UserGroupsWrapperActions.getAllGroups as unknown as Sinon.SinonStub
+      ).resolves([group]);
+    }
+
+    beforeEach(async () => {
+      adminKeys = await TestUtils.generateUserKeyPairs();
+      invitedKeys = await TestUtils.generateUserKeyPairs();
+      const created = new UserGroupsWrapperNode(
+        adminKeys.ed25519KeyPair.privateKey,
+        null
+      ).createGroup();
+      groupPk = created.pubkeyHex;
+      groupSecretKey = created.secretKey!;
+
+      // Another admin device made the group's first rekey and pushed the info and members encrypted
+      // under it. It then invited a few members with history one at a time, each with a
+      // supplemental against that rekey's generation, which is not yet enough for libSession to ask
+      // for a rekey.
+      const author = wrapperFor(groupSecretKey, adminKeys.ed25519KeyPair.privateKey);
+      author.infoSet({ name: 'g' } as any);
+      author.keyRekey();
+      const first = author.push();
+      author.loadKeyMessage('rekeyhash', first.groupKeys!.data, storedAt);
+      author.metaConfirmPushed({
+        groupInfo: { seqno: first.groupInfo!.seqno, hashes: ['infohash'] },
+        groupMember: { seqno: first.groupMember!.seqno, hashes: ['memberhash'] },
+      });
+      const supplementFor = (member: PubkeyType) =>
+        (
+          author as unknown as {
+            generateSupplementKeys: (members: Array<PubkeyType>) => Uint8Array;
+          }
+        ).generateSupplementKeys([member]);
+      const supplementals = Array.from({ length: 4 }, (_v, i) =>
+        item(`supplementhash${i}`, supplementFor(TestUtils.generateFakePubKeyStr()))
+      );
+
+      // It then invited one more member with history. That adds the member to the members config
+      // and issues the supplemental that makes libSession ask for a rekey.
+      const invited = invitedKeys.x25519KeyPair.pubkeyHex as PubkeyType;
+      author.memberConstructAndSet(invited);
+      const withInvited = author.push();
+      swarm = {
+        rekey: item('rekeyhash', first.groupKeys!.data),
+        info: item('infohash', first.groupInfo!.data[0]),
+        members: item('memberhash', first.groupMember!.data[0]),
+        supplementals,
+        membersWithInvited: item('memberwithinvitedhash', withInvited.groupMember!.data[0]),
+        invitedSupplemental: item('invitedsupplementhash', supplementFor(invited)),
+      };
+
+      // The first poll brings everything stored before the last invite.
+      fetched = {
+        [SnodeNamespaces.ClosedGroupKeys]: { messages: [swarm.rekey, ...swarm.supplementals] },
+        [SnodeNamespaces.ClosedGroupInfo]: { messages: [swarm.info] },
+        [SnodeNamespaces.ClosedGroupMembers]: { messages: [swarm.members] },
+      };
+      retrieveStub.callsFake(swarmAnswering(fetched));
+      Sinon.stub(SnodePool, 'getFreshSwarmFor').resolves(generateFakeSnodes(5));
+      queueStub = Sinon.stub(GroupSync, 'queueNewJobIfNeeded').resolves();
+      // The backfill can make the same rekey, and the backfill tests cover it. It is replaced here
+      // so that a rekey in these tests can only be the poll's own.
+      Sinon.stub(ConfigRecoveryForceRekey, 'backfillKeysThenRekeyIfNeeded').resolves(false);
+    });
+
+    /** This makes the next poll bring the last invite: its members config and its supplemental. */
+    function swarmGetsTheLastInvite() {
+      fetched[SnodeNamespaces.ClosedGroupKeys] = { messages: [swarm.invitedSupplemental] };
+      fetched[SnodeNamespaces.ClosedGroupMembers] = { messages: [swarm.membersWithInvited] };
+    }
+
+    it("an admin rekeys after merging the same poll's members, so the rekey includes the member just invited", async () => {
+      routeWorkerCallsTo();
+      await poll();
+      expect(device.activeHashesByConfig().groupKeys, 'PREMISE: the first poll merged').to.include(
+        'supplementhash3'
+      );
+      expect(device.keysNeedsRekey(), 'PREMISE: libSession does not ask for a rekey yet').to.be
+        .false;
+      expect(device.push().groupKeys, 'and none is made').to.be.null;
+
+      swarmGetsTheLastInvite();
+      queueStub.resetHistory();
+      await poll();
+
+      expect(device.push().groupKeys, 'the admin rekeys').to.not.be.null;
+      expect(queueStub.calledWith(groupPk), 'and the poll queues its push').to.be.true;
+      expect(
+        generationTheInvitedMemberGets(),
+        'the member added in the same poll gets the new generation'
+      ).to.be.eq(1);
+
+      const pending = device.push().groupKeys!.data;
+      await poll();
+      expect(
+        device.push().groupKeys!.data,
+        'a poll before the rekey comes back does not rekey again'
+      ).to.be.deep.eq(pending);
+    });
+
+    it('an admin makes no rekey from a poll that is not level, and the next level poll makes it', async () => {
+      routeWorkerCallsTo();
+      await poll();
+      // The next poll brings the supplemental, but the members namespace errors.
+      swarmGetsTheLastInvite();
+      fetched[SnodeNamespaces.ClosedGroupMembers] = { code: 500, messages: [] };
+      await poll();
+
+      expect(device.keysNeedsRekey(), 'PREMISE: the supplemental was merged').to.be.true;
+      expect(
+        ConfigRecovery.localStateIsLevelAsOfCurrentPoll(groupPk),
+        'PREMISE: the poll was not level'
+      ).to.be.false;
+      expect(device.push().groupKeys, 'no rekey is made').to.be.null;
+
+      swarmGetsTheLastInvite();
+      await poll();
+      expect(device.push().groupKeys, 'the next level poll rekeys').to.not.be.null;
+      expect(
+        generationTheInvitedMemberGets(),
+        'and includes the member whose add the earlier poll missed'
+      ).to.be.eq(1);
+    });
+
+    it('a member merging the same keys messages does not rekey', async () => {
+      routeWorkerCallsTo(true);
+      await poll();
+      swarmGetsTheLastInvite();
+      await poll();
+
+      expect(
+        device.activeHashesByConfig().groupKeys,
+        'PREMISE: the member merged the supplemental'
+      ).to.include('invitedsupplementhash');
+      expect(device.keysNeedsRekey(), 'libSession does not ask a member to rekey').to.be.false;
+      expect(device.push().groupKeys, 'and there is no keys message to push').to.be.null;
+    });
+  });
+
   describe('the keys backfill rides on polls that send a TTL extend', () => {
     // An admin device holding no bytes for a keys message the swarm has lost from every node. Real
     // poller, real retrieve and real backfill; only the network and the libsession worker are

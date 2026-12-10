@@ -32,7 +32,6 @@ import { retrieveItemWithNamespace, SnodeAPIRetrieve } from './retrieveRequest';
 import { SnodeNamespaces } from './namespaces';
 import { Snode } from '../../../data/types';
 import { Storage } from '../../../util/storage';
-import { GroupSync } from '../../utils/job_runners/jobs/GroupSyncJob';
 
 type SnodeSubRequestForRecovery = StoreUserConfigSubRequest | DeleteHashesFromUserNodeSubRequest;
 
@@ -1433,7 +1432,8 @@ export type KeysBackfillThisPoll = KeysBackfillOutcome | 'barred';
  * changed. So this is cheap and safe against a group whose keys are perfectly healthy.
  *
  * The bytes it captures for supplementals count toward libSession's own reason to ask an admin to
- * rekey, so on an admin's device the merge here can be the one that rekeys.
+ * rekey. The merge here does not rekey; the caller does that once it has checked that the poll left
+ * local state level with the swarm.
  *
  * @param lackingAtStart the hashes this attempt is for: those we lack bytes for, less `skipped`
  * @param skipped hashes given up on, which do not count against `captured`
@@ -1491,11 +1491,6 @@ async function backfillGroupKeys(
       // passes either way.
       // eslint-disable-next-line no-await-in-loop
       await LibSessionUtil.saveDumpsToDb(groupPk);
-
-      // The merge rekeys when libSession asks an admin to. The ordinary poll queues its push before
-      // the backfill runs, so without this a rekey made here waits for the next poll to be pushed.
-      // eslint-disable-next-line no-await-in-loop
-      await GroupSync.queueNewJobIfNeeded(groupPk);
 
       // eslint-disable-next-line no-await-in-loop
       if (isEmpty(await lackingToFetch())) {

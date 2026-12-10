@@ -32,6 +32,7 @@ import { BatchRequests } from '../../../../session/apis/snode_api/batchRequest';
 import { SwarmPollingGroupConfig } from '../../../../session/apis/snode_api/swarm_polling_config/SwarmPollingGroupConfig';
 import * as libsessionWorker from '../../../../webworker/workers/browser/libsession_worker_interface';
 import { GroupSync } from '../../../../session/utils/job_runners/jobs/GroupSyncJob';
+import { ConfigRecoveryForceRekey } from '../../../../session/apis/snode_api/configRecoveryForceRekey';
 import { HexString } from '../../../../node/hexStrings';
 import { toFixedUint8ArrayOfLength } from '../../../../types/sqlSharedTypes';
 import { fromArrayBufferToBase64 } from '../../../../session/utils/String';
@@ -1279,7 +1280,12 @@ describe('ConfigRecovery (groups)', () => {
       expect(save.calledWith(groupPk), 'and the dump is saved').to.be.true;
     });
 
-    it('a backfill whose captured supplementals make libSession ask for a rekey queues its push', async () => {
+    /**
+     * This sets up an admin device that holds the group's rekey and whose swarm also holds enough
+     * supplementals against it to outweigh that rekey. A dump from before retention lists them as
+     * active with no bytes, and capturing them makes libSession ask the admin to rekey.
+     */
+    async function adminWhoseBackfillCapturesSupplementals() {
       const { wrapper, rekey } = await realGroup();
       // Each invite with history issued a supplemental against the rekey's generation.
       const author = wrapper();
@@ -1299,11 +1305,15 @@ describe('ConfigRecovery (groups)', () => {
         expiration: 2e12,
       });
 
-      // This device is an admin that holds the rekey's bytes. The supplementals' hashes are
-      // reported active with no bytes held, as a dump from before retention reports them.
       const admin = wrapper();
       admin.loadKeyMessage('rekeyhash', rekey, storedAt);
       routeKeysCallsTo(admin);
+      const rekeyStub = Sinon.stub(MetaGroupWrapperActions, 'keyRekey').callsFake(async () =>
+        admin.keyRekey()
+      );
+      Sinon.stub(MetaGroupWrapperActions, 'keysNeedsRekey').callsFake(async () =>
+        admin.keysNeedsRekey()
+      );
       Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').resolves({
         groupInfo: [],
         groupMember: [],
@@ -1325,15 +1335,48 @@ describe('ConfigRecovery (groups)', () => {
         },
       ] as any);
       expect(admin.push().groupKeys, 'PREMISE: no keys message is pending').to.be.null;
+      expect(admin.keysNeedsRekey(), 'PREMISE: libSession does not ask for a rekey yet').to.be
+        .false;
+      return { admin, rekeyStub };
+    }
 
-      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('captured');
+    it('a backfill whose captured supplementals make libSession ask for a rekey rekeys on a level poll, and queues its push', async () => {
+      const { admin, rekeyStub } = await adminWhoseBackfillCapturesSupplementals();
+      ConfigRecovery.beginPollForSwarm(groupPk);
+      ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
 
-      expect(admin.push().groupKeys, 'the merge rekeyed').to.not.be.null;
+      await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
       const merge = MetaGroupWrapperActions.metaMerge as unknown as Sinon.SinonStub;
+      expect(merge.called, 'PREMISE: the backfill merged what it fetched').to.be.true;
+      expect(rekeyStub.calledOnce, 'the admin rekeys once').to.be.true;
+      expect(rekeyStub.calledAfter(merge), 'after the merge').to.be.true;
+      expect(admin.push().groupKeys, 'so a rekey is pending').to.not.be.null;
       expect(
-        queueGroupPushStub.calledWith(groupPk) && queueGroupPushStub.calledAfter(merge),
-        'and the push is queued after the merge'
+        queueGroupPushStub.calledWith(groupPk) && queueGroupPushStub.calledAfter(rekeyStub),
+        'and its push is queued after it'
       ).to.be.true;
+    });
+
+    it('a backfill that makes libSession ask for a rekey makes none once a newer poll has begun', async () => {
+      const { admin, rekeyStub } = await adminWhoseBackfillCapturesSupplementals();
+      ConfigRecovery.beginPollForSwarm(groupPk);
+      ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+      // The next poll starts before the backfill has finished, and has not been found level yet.
+      ConfigRecovery.beginPollForSwarm(groupPk);
+
+      await ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(groupPk);
+
+      expect(admin.keysNeedsRekey(), 'PREMISE: libSession asks for a rekey').to.be.true;
+      expect(rekeyStub.called, 'but none is made').to.be.false;
+      expect(admin.push().groupKeys, 'and no keys message is pending').to.be.null;
+
+      ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+      expect(
+        await ConfigRecoveryForceRekey.rekeyIfLibSessionAsks(groupPk),
+        'the poll that is level makes it'
+      ).to.be.true;
+      expect(admin.push().groupKeys).to.not.be.null;
     });
   });
 

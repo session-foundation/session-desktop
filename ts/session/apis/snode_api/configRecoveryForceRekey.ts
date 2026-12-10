@@ -127,6 +127,37 @@ async function forceRekeyIfPossible(
 }
 
 /**
+ * Rekeys when libSession asks this admin to, which it does once the supplementals against the
+ * newest generation outweigh that generation's full rekey. libSession never asks a member.
+ *
+ * The rekey is encrypted to this device's members config, so it is made only when the poll running
+ * now has merged its info and members messages and left local state level with the swarm. A member
+ * added in the same poll as the supplemental that made libSession ask is then in that config. A poll
+ * that is not level makes no rekey, and libSession keeps asking until one is made, so a later level
+ * poll makes it.
+ */
+async function rekeyIfLibSessionAsks(groupPk: GroupPubkeyType): Promise<boolean> {
+  try {
+    if (!ConfigRecovery.localStateIsLevelAsOfCurrentPoll(groupPk)) {
+      return false;
+    }
+    if (!(await MetaGroupWrapperActions.keysNeedsRekey(groupPk))) {
+      return false;
+    }
+
+    await MetaGroupWrapperActions.keyRekey(groupPk);
+    await LibSessionUtil.saveDumpsToDb(groupPk);
+    await GroupSync.queueNewJobIfNeeded(groupPk);
+    return true;
+  } catch (e) {
+    window.log.warn(
+      `ConfigRecovery: the rekey libSession asked for in ${ed25519Str(groupPk)} failed: ${e.message}`
+    );
+    return false;
+  }
+}
+
+/**
  * The keys path of a level group poll: back-fill, and only once that has settled, consider a rekey.
  *
  * The rekey acts on the outcome of the backfill call made here and nothing else. A poll inside the
@@ -137,7 +168,11 @@ async function forceRekeyIfPossible(
 async function backfillKeysThenRekeyIfNeeded(groupPk: GroupPubkeyType) {
   const backfillThisPoll = await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk);
   // through the exported object, so the backfill can be exercised with the rekey replaced
-  return ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk, backfillThisPoll);
+  const forced = await ConfigRecoveryForceRekey.forceRekeyIfPossible(groupPk, backfillThisPoll);
+  // The bytes the backfill merged can make libSession ask for a rekey. It does not ask while a
+  // rekey is pending, so this makes none after a forced one.
+  await ConfigRecoveryForceRekey.rekeyIfLibSessionAsks(groupPk);
+  return forced;
 }
 
 function setNowForTesting(fn: () => number) {
@@ -152,6 +187,7 @@ function resetForTesting() {
 
 export const ConfigRecoveryForceRekey = {
   forceRekeyIfPossible,
+  rekeyIfLibSessionAsks,
   backfillKeysThenRekeyIfNeeded,
   setNowForTesting,
   resetForTesting,
