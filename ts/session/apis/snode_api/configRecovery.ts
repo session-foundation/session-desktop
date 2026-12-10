@@ -124,7 +124,14 @@ const swarmsLevelWithLocalState = new Map<AccountPubkey, number>();
  * Per swarm, not global: a poll of some other pubkey must not invalidate this one's mark.
  */
 const currentPollToken = new Map<AccountPubkey, number>();
-const swarmsWithIncompleteMerge = new Set<AccountPubkey>();
+/**
+ * pubkey -> the re-fetches made for a swarm withdrawn after a failed merge: how many in a row did
+ * not make it level, and when the last one was made. See markMergeIncompleteForSwarm.
+ */
+const swarmsWithIncompleteMerge = new Map<
+  AccountPubkey,
+  { failedRefetches: number; lastRefetchAt: number }
+>();
 /**
  * hash -> when it was settled, for either of two reasons that must not be conflated with a FAILED
  * store, which stays retryable:
@@ -291,40 +298,70 @@ function beginPollForSwarm(pubkey: AccountPubkey) {
 
 function markLocalStateLevelWithSwarm(pubkey: AccountPubkey) {
   if (swarmsWithIncompleteMerge.has(pubkey)) {
-    // withdrawn for the session — see markMergeIncompleteForSwarm
+    // withdrawn until a re-fetch makes it level — see markMergeIncompleteForSwarm
     return;
   }
   swarmsLevelWithLocalState.set(pubkey, currentPollToken.get(pubkey) ?? 0);
 }
 
 /**
- * Withdraw a swarm for the rest of the session, because we fetched config we could not take in.
+ * Withdraw a swarm because we fetched config we could not take in.
  *
  * This has to be STICKY, and the reason is not obvious. The lastHash cursor advances when a message
  * is *fetched*, inside pollNodeForKey, before the merge is even attempted. So a message we failed to
  * merge sits behind the cursor and the swarm never sends it again — which means the very next poll
  * returns nothing, looks perfectly clean, and would re-authorise recovery over state we know we
- * never incorporated. The failure doesn't just go unreported, it becomes unreachable: after that
- * second poll there is no error, no log and no state anywhere recording that anything was missed.
+ * never incorporated. A per-poll check alone is therefore cosmetic. Note the fix is NOT to advance
+ * the cursor only on a successful merge — that would re-fetch a permanently unmergeable message on
+ * every poll.
  *
- * A per-poll check alone is therefore cosmetic. Note the fix is NOT to advance the cursor only on a
- * successful merge — that would re-fetch a permanently unmergeable message forever. Recovery is a
- * best-effort repair, so deferring it to the next app start costs almost nothing, where acting on a
- * view we know to be incomplete is the thing this precondition exists to prevent.
- *
- * Known correlated exclusion, found by asking which population this excludes. "Deferred to the
- * next app start" is only true for a
- * TRANSIENT merge failure. If a config message on the swarm is *permanently* unmergeable — corrupt,
- * or written by a client newer than we can parse — then every session fetches it, fails, and
- * withdraws this swarm again, so recovery never runs on that device for that swarm. Ever. And a
- * device holding an unmergeable config is plausibly one whose state needs repairing.
- *
- * Kept anyway, because the alternative is re-storing over state we know we could not read, which is
- * worse than not repairing. Named here so nobody later re-derives it as harmless.
+ * Withdrawn, the swarm gets no recovery round and no rekey, so it has to be able to come back
+ * without a restart, and a restart would only forget the withdrawal without fetching what was
+ * missed. So the poll after the failure fetches the swarm's config namespaces from the start and
+ * merges all of them again, and only such a poll that is level ends the withdrawal. Merging config
+ * already merged changes nothing and is reported as merged. A re-fetch that is not level waits for
+ * the next one by the recovery backoff. Most failures are temporary, like an info message encrypted with a
+ * key not loaded yet, and a message that can never merge stops being fetched once it expires or is
+ * replaced, so the retries end. Message namespaces are never fetched from the start, so no message
+ * is handled twice.
  */
 function markMergeIncompleteForSwarm(pubkey: AccountPubkey) {
-  swarmsWithIncompleteMerge.add(pubkey);
+  if (!swarmsWithIncompleteMerge.has(pubkey)) {
+    swarmsWithIncompleteMerge.set(pubkey, { failedRefetches: 0, lastRefetchAt: 0 });
+  }
   swarmsLevelWithLocalState.delete(pubkey);
+}
+
+/**
+ * Should the poll starting now fetch this swarm's config namespaces from the start? Only for a
+ * withdrawn swarm: the first time on the poll after the failure, then by the recovery backoff.
+ */
+function configRefetchIsDue(pubkey: AccountPubkey) {
+  const refetches = swarmsWithIncompleteMerge.get(pubkey);
+  if (!refetches) {
+    return false;
+  }
+  return !stillWithin(refetches.lastRefetchAt, backoffMsFor(refetches.failedRefetches));
+}
+
+/**
+ * Report how a poll that fetched the config namespaces from the start went. Only one that is
+ * level, having fetched every config message the swarm holds and merged them all, ends the
+ * withdrawal; any other waits longer before the next re-fetch.
+ */
+function recordConfigRefetch(pubkey: AccountPubkey, levelWithSwarm: boolean) {
+  const refetches = swarmsWithIncompleteMerge.get(pubkey);
+  if (!refetches) {
+    return;
+  }
+  if (levelWithSwarm) {
+    swarmsWithIncompleteMerge.delete(pubkey);
+    return;
+  }
+  swarmsWithIncompleteMerge.set(pubkey, {
+    failedRefetches: refetches.failedRefetches + 1,
+    lastRefetchAt: nowMs(),
+  });
 }
 
 function localStateIsLevelWithSwarm(pubkey: AccountPubkey) {
@@ -1737,6 +1774,8 @@ export const ConfigRecovery = {
   localStateIsLevelAsOfCurrentPoll,
   setNowForTesting,
   markMergeIncompleteForSwarm,
+  configRefetchIsDue,
+  recordConfigRefetch,
   waitForNoRecoveryRound,
   localStateIsLevelWithSwarm,
   recordDetection,

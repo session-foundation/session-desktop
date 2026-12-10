@@ -93,6 +93,40 @@ function swarmAnswering(
     });
 }
 
+/**
+ * A swarm holding `held` for each namespace, oldest first, that answers like the real one: from the
+ * start when asked with no last hash, otherwise only what comes after the last hash, and nothing
+ * when it does not know that hash. A namespace listed in `moreFor` says there is more to fetch.
+ */
+function swarmHolding(
+  held: Partial<Record<SnodeNamespaces, Array<{ hash: string }>>>,
+  moreFor: Array<SnodeNamespaces> = []
+) {
+  return async (
+    _node: unknown,
+    _pubkey: unknown,
+    namespacesAndLastHashes: Array<{ namespace: SnodeNamespaces; lastHash: string | null }>
+  ) =>
+    namespacesAndLastHashes.map(({ namespace, lastHash }) => {
+      const all = held[namespace] ?? [];
+      const at = all.findIndex(m => m.hash === lastHash);
+      const messages = !lastHash ? all : at >= 0 ? all.slice(at + 1) : [];
+      return {
+        code: 200,
+        namespace,
+        messages: { messages, more: moreFor.includes(namespace), t: 1 },
+      };
+    }) as any;
+}
+
+/** The last hash each poll's first retrieve asked `namespace` from, one entry per call. */
+function lastHashesAskedFor(retrieve: Sinon.SinonStub, namespace: SnodeNamespaces) {
+  return retrieve.args.map(
+    ([, , namespacesAndLastHashes]: any) =>
+      namespacesAndLastHashes.find((m: any) => m.namespace === namespace)?.lastHash
+  );
+}
+
 describe('SwarmPolling: config recovery on an empty poll', () => {
   const ourPubkey = TestUtils.generateFakePubKey();
   const ourNumber = ourPubkey.key as PubkeyType;
@@ -367,51 +401,149 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
     expect(sendStub.called, 'proves the partial case above is a real distinction').to.be.true;
   });
 
-  it('a failed merge withdraws the swarm for the SESSION, not just for that poll', async () => {
-    // The defeat this guards: lastHash advances when a message is FETCHED, before the merge is
-    // attempted. So the message we failed to merge is never offered again, and poll N+1 comes back
-    // empty — indistinguishable from a healthy empty swarm. Without a sticky verdict, the correct
-    // refusal on poll N is undone by a poll that looks perfectly clean.
-    retrieveStub.callsFake(
-      swarmAnswering({
-        [SnodeNamespaces.UserContacts]: {
-          messages: [{ hash: 'h1', expiration: 1, data: 'x', timestamp: 1 }],
-        },
-      })
-    );
-    const mergeHandler = Sinon.stub(
-      SwarmPollingUserConfig,
-      'handleUserSharedConfigMessages'
-    ).resolves(false);
+  describe('a swarm withdrawn after a failed merge', () => {
+    const contact = { hash: 'h1', expiration: 1, data: 'x', timestamp: 1 };
+    let mergeHandler: Sinon.SinonStub;
+    let now: number;
 
-    ConfigRecovery.recordDetection(ourNumber, {
-      status: 'conclusive',
-      missingHashes: [missingHash],
+    beforeEach(() => {
+      now = 1_700_000_000_000;
+      ConfigRecovery.setNowForTesting(() => now);
+      // The cursor is kept per snode, and a snode not polled before has none, so a poll that
+      // reached one would fetch from the start anyway. Every poll asks the same snodes here.
+      (SnodePool.getSwarmFor as unknown as Sinon.SinonStub).resolves(generateFakeSnodes(2));
+      retrieveStub.callsFake(swarmHolding({ [SnodeNamespaces.UserContacts]: [contact] }));
+      mergeHandler = Sinon.stub(SwarmPollingUserConfig, 'handleUserSharedConfigMessages');
+      mergeHandler.resolves(false);
+      ConfigRecovery.recordDetection(ourNumber, {
+        status: 'conclusive',
+        missingHashes: [missingHash],
+      });
     });
 
-    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
-    // the poller deliberately does not await recovery, so wait for the round it started
-    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
-    // Every other assertion in this test is satisfied by "nothing happened", so without this the
-    // whole test is a false green under any death that stops the poll early — found by reading
-    // the SURVIVORS of a harness-death run rather than its failures.
-    expect(mergeHandler.callCount, 'poll N must actually have reached the merge').to.be.eq(1);
-    expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'poll N refuses').to.be.false;
+    async function poll() {
+      await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
+      // the poller deliberately does not await recovery, so wait for the round it started
+      await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+    }
 
-    // poll N+1: the unmergeable message is behind the cursor, so the swarm has nothing for us and
-    // there is now no error, no log and no state anywhere recording that anything was missed.
-    retrieveStub.callsFake(emptySwarm);
-    mergeHandler.resolves(true);
+    /** Whether the last poll asked for the contacts config from the start. */
+    function lastPollFetchedConfigFromStart() {
+      return lastHashesAskedFor(retrieveStub, SnodeNamespaces.UserContacts).at(-1) === '';
+    }
 
-    await swarmPolling.pollOnceForKey([ourNumber, ConversationTypeEnum.PRIVATE]);
-    // the poller deliberately does not await recovery, so wait for the round it started
-    await ConfigRecovery.waitForRecoveryForTesting(ourNumber);
+    it('stays withdrawn through a poll that only fetches from the cursor, and through time alone', async () => {
+      // The cursor advances when a message is FETCHED, before the merge is attempted, so the
+      // message that failed to merge is never offered again from the cursor. A poll from the
+      // cursor comes back empty, which is indistinguishable from a healthy empty swarm.
+      await poll();
+      expect(mergeHandler.callCount, 'poll N must actually have reached the merge').to.be.eq(1);
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'poll N refuses').to.be.false;
 
-    expect(
-      ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
-      'a clean-looking later poll MUST NOT undo the earlier refusal'
-    ).to.be.false;
-    expect(sendStub.called, 'recovery stays withdrawn until the process restarts').to.be.false;
+      // The next poll fetches from the start and the merge fails again.
+      await poll();
+      expect(lastPollFetchedConfigFromStart(), 'PREMISE: the re-fetch was made').to.be.true;
+      expect(mergeHandler.callCount, 'and merged the message again').to.be.eq(2);
+
+      // Before the next re-fetch is due, a poll from the cursor is empty and merges nothing.
+      mergeHandler.resolves(true);
+      await poll();
+      expect(lastPollFetchedConfigFromStart(), 'PREMISE: this poll went from the cursor').to.be
+        .false;
+      expect(
+        ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
+        'a clean-looking poll from the cursor does not end the withdrawal'
+      ).to.be.false;
+
+      now += 24 * 60 * 60 * 1000;
+      expect(
+        ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
+        'nor does time passing without a poll'
+      ).to.be.false;
+      expect(sendStub.called, 'and nothing is re-stored').to.be.false;
+    });
+
+    it('the poll after a failed merge fetches the config namespaces from the start, merges them, and is level', async () => {
+      // The message namespace has a cursor of its own, which the re-fetch must keep.
+      (Data.getLastHashBySnode as unknown as Sinon.SinonStub).callsFake(
+        async (_convo: string, _snode: string, namespace: number) =>
+          namespace === SnodeNamespaces.Default ? 'messagecursor' : undefined
+      );
+      await poll();
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'PREMISE: withdrawn').to.be
+        .false;
+      expect(
+        lastHashesAskedFor(retrieveStub, SnodeNamespaces.UserContacts).at(-1),
+        'PREMISE: poll N fetched from the start, as a first poll does'
+      ).to.be.eq('');
+
+      expect(
+        mergeHandler.firstCall.args[0].map((m: any) => m.hash),
+        'PREMISE: poll N fetched the message whose merge failed'
+      ).to.be.deep.eq(['h1']);
+
+      mergeHandler.resolves(true);
+      await poll();
+
+      expect(lastPollFetchedConfigFromStart(), 'the config namespace is fetched from the start').to
+        .be.true;
+      expect(
+        lastHashesAskedFor(retrieveStub, SnodeNamespaces.Default).at(-1),
+        'the message namespace still goes from its cursor'
+      ).to.be.eq('messagecursor');
+      expect(
+        mergeHandler.lastCall.args[0].map((m: any) => m.hash),
+        'the message that failed is merged again'
+      ).to.be.deep.eq(['h1']);
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber), 'and the swarm is level').to.be
+        .true;
+      expect(sendStub.called, 'so recovery runs again').to.be.true;
+
+      await poll();
+      expect(lastPollFetchedConfigFromStart(), 'once level, polls go from the cursor again').to.be
+        .false;
+    });
+
+    it('a re-fetch that is not level waits a doubled delay before the next, up to a ceiling', async () => {
+      const minute = 60 * 1000;
+      await poll();
+      await poll();
+      expect(lastPollFetchedConfigFromStart(), 'PREMISE: the first re-fetch is the next poll').to.be
+        .true;
+
+      // Each re-fetch fails, and the wait before the next doubles until it reaches the ceiling.
+      const waits = [1, 2, 4, 8, 16, 30, 30].map(m => m * minute);
+      for (const wait of waits) {
+        now += wait - 1000;
+        // eslint-disable-next-line no-await-in-loop
+        await poll();
+        expect(lastPollFetchedConfigFromStart(), `no re-fetch a second before ${wait}ms`).to.be
+          .false;
+        now += 1000;
+        // eslint-disable-next-line no-await-in-loop
+        await poll();
+        expect(lastPollFetchedConfigFromStart(), `a re-fetch after ${wait}ms`).to.be.true;
+      }
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(ourNumber)).to.be.false;
+    });
+
+    it('a re-fetch a snode cut short is not level, and the next one waits', async () => {
+      await poll();
+      mergeHandler.resolves(true);
+      retrieveStub.callsFake(
+        swarmHolding({ [SnodeNamespaces.UserContacts]: [contact] }, [SnodeNamespaces.UserContacts])
+      );
+      await poll();
+      expect(lastPollFetchedConfigFromStart(), 'PREMISE: the re-fetch was made').to.be.true;
+      expect(
+        ConfigRecovery.localStateIsLevelWithSwarm(ourNumber),
+        'a snode that held back config messages did not give us everything'
+      ).to.be.false;
+
+      retrieveStub.callsFake(swarmHolding({ [SnodeNamespaces.UserContacts]: [contact] }));
+      await poll();
+      expect(lastPollFetchedConfigFromStart(), 'the next re-fetch waits').to.be.false;
+    });
   });
 
   it('a failed FETCH does NOT stick — a later clean poll restores level', async () => {
@@ -1218,6 +1350,49 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
       ).to.include('invitedsupplementhash');
       expect(device.keysNeedsRekey(), 'libSession does not ask a member to rekey').to.be.false;
       expect(device.push().groupKeys, 'and there is no keys message to push').to.be.null;
+    });
+
+    it('a re-fetch after a failed merge makes the poll level, so the rekey libSession asks for is made', async () => {
+      routeWorkerCallsTo();
+      // Every poll asks the same snodes, so the cursor decides what each poll fetches.
+      (SnodePool.getSwarmFor as unknown as Sinon.SinonStub).resolves(generateFakeSnodes(2));
+      // The info and members are on the swarm before the keys message they are encrypted for, so
+      // the first poll cannot merge them.
+      retrieveStub.callsFake(
+        swarmHolding({
+          [SnodeNamespaces.ClosedGroupInfo]: [swarm.info] as any,
+          [SnodeNamespaces.ClosedGroupMembers]: [swarm.members] as any,
+        })
+      );
+      await poll();
+      expect(device.infoGet().name, 'PREMISE: the info could not be merged').to.not.eq('g');
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(groupPk), 'PREMISE: withdrawn').to.be.false;
+
+      // The keys arrive, along with the last invite, which makes libSession ask for a rekey.
+      retrieveStub.callsFake(
+        swarmHolding({
+          [SnodeNamespaces.ClosedGroupKeys]: [
+            swarm.rekey,
+            ...swarm.supplementals,
+            swarm.invitedSupplemental,
+          ] as any,
+          [SnodeNamespaces.ClosedGroupInfo]: [swarm.info] as any,
+          [SnodeNamespaces.ClosedGroupMembers]: [swarm.members, swarm.membersWithInvited] as any,
+        })
+      );
+      await poll();
+
+      expect(
+        lastHashesAskedFor(retrieveStub, SnodeNamespaces.ClosedGroupInfo).at(-1),
+        'the info is fetched from the start'
+      ).to.be.eq('');
+      expect(device.infoGet().name, 'and the info that failed is merged').to.be.eq('g');
+      expect(ConfigRecovery.localStateIsLevelWithSwarm(groupPk), 'the swarm is level').to.be.true;
+      expect(device.push().groupKeys, 'so the admin makes the rekey libSession asks for').to.not.be
+        .null;
+      expect(generationTheInvitedMemberGets(), 'and it includes the member just invited').to.be.eq(
+        1
+      );
     });
 
     it('a rekey waits for the recovery round, so the round stores no info under a key not yet on the swarm', async () => {

@@ -146,14 +146,17 @@ function mergeMultipleRetrieveResults(
  * ignorant about, silently. Gating the whole swarm is coarser — we skip a repair we could safely
  * have made — but its failure mode is doing nothing, which the next poll fixes.
  */
+function isConfigNamespaceFor(type: ConversationTypeEnum) {
+  return type === ConversationTypeEnum.GROUPV2
+    ? SnodeNamespace.isGroupConfigNamespace
+    : SnodeNamespace.isUserConfigNamespace;
+}
+
 function allConfigNamespacesAnswered(
   results: RetrieveMessagesResultsMergedBatched,
   type: ConversationTypeEnum
 ) {
-  const isConfigNamespace =
-    type === ConversationTypeEnum.GROUPV2
-      ? SnodeNamespace.isGroupConfigNamespace
-      : SnodeNamespace.isUserConfigNamespace;
+  const isConfigNamespace = isConfigNamespaceFor(type);
 
   const configResults = results.filter(m => isConfigNamespace(m.namespace));
 
@@ -492,6 +495,9 @@ export class SwarmPolling {
     // Read before any snode is asked: the first extend to succeed starts the cooldown, and the
     // question here is whether THIS poll extends, not whether the next one may.
     const pollExtendsConfigTtls = ConfigTtlExtensionThrottle.isDue(pubkey);
+    // Read at the start for the same reason: whether this poll fetches the config namespaces from
+    // the start is what decides whether it can end a withdrawal after a failed merge.
+    const refetchConfigFromStart = ConfigRecovery.configRefetchIsDue(pubkey);
     const namespaces = this.getNamespacesToPollFrom(type);
     const swarmSnodes = await SnodePool.getSwarmFor(pubkey);
     let resultsFromAllNamespaces: RetrieveMessagesResultsMergedBatched | null;
@@ -500,6 +506,7 @@ export class SwarmPolling {
     // we asked failed". Only the first tells us anything, so track whether a snode actually
     // answered rather than inferring it from the emptiness.
     let atLeastOneSnodeAnswered = false;
+    let configFetchCutShort = false;
 
     let toPollFrom: Array<Snode> = [];
 
@@ -518,7 +525,13 @@ export class SwarmPolling {
             `SwarmPolling: about to pollNodeForKey of ${ed25519Str(pubkey)} from snode: ${ed25519Str(snode.pubkey_ed25519)} namespaces: ${namespaces} `
           );
 
-          const thisSnodeResults = await this.pollNodeForKey(snode, pubkey, namespaces, type);
+          const thisSnodeResults = await this.pollNodeForKey(
+            snode,
+            pubkey,
+            namespaces,
+            type,
+            refetchConfigFromStart
+          );
 
           swarmLog(
             `SwarmPolling: pollNodeForKey of ${ed25519Str(pubkey)} from snode: ${ed25519Str(snode.pubkey_ed25519)} namespaces: ${namespaces} returned: ${thisSnodeResults?.length}`
@@ -536,6 +549,15 @@ export class SwarmPolling {
       // carrying a non-null value is the only thing that counts as an answer.
       atLeastOneSnodeAnswered = resultsFromAllSnodesSettled.some(
         m => m.status === 'fulfilled' && m.value !== null
+      );
+      // A snode says `more` when it held back messages after the ones it sent, so a fetch from the
+      // start that says it for a config namespace did not fetch everything.
+      configFetchCutShort = resultsFromAllSnodesSettled.some(
+        m =>
+          m.status === 'fulfilled' &&
+          (m.value ?? []).some(
+            result => isConfigNamespaceFor(type)(result.namespace) && result.messages?.more
+          )
       );
 
       resultsFromAllNamespaces = mergeMultipleRetrieveResults(
@@ -563,6 +585,9 @@ export class SwarmPolling {
       // arrives below with empty message lists; an empty result set means every snode failed, or
       // pollNodeForKey discarded what it fetched. Neither says the swarm holds nothing we have not
       // merged.
+      if (refetchConfigFromStart) {
+        ConfigRecovery.recordConfigRefetch(pubkey, false);
+      }
       return;
     }
     const { confMessages, otherMessages, revokedMessages } = filterMessagesPerTypeOfConvo(
@@ -589,17 +614,22 @@ export class SwarmPolling {
     // - the fetch succeeded but the merge failed. That one is neither a value nor an exception,
     //   only a log line, so it has to be reported back deliberately.
     if (!mergedEverythingFetched) {
-      // Withdraw this swarm for the session rather than just skipping this poll. The lastHash
-      // cursor already advanced past the message we failed to merge, so it will never be offered
-      // again — the next poll would come back empty, look clean, and re-authorise recovery over
-      // state we know we never took in. A per-poll refusal alone is cosmetic here.
+      // Withdraw this swarm rather than just skipping this poll. The lastHash cursor already
+      // advanced past the message we failed to merge, so it will never be offered again — the next
+      // poll would come back empty, look clean, and re-authorise recovery over state we know we
+      // never took in. Only a later poll that fetches the config namespaces from the start ends it.
       ConfigRecovery.markMergeIncompleteForSwarm(pubkey);
     }
 
     const levelWithSwarmThisPoll =
       atLeastOneSnodeAnswered &&
       allConfigNamespacesAnswered(resultsFromAllNamespaces, type) &&
-      mergedEverythingFetched;
+      mergedEverythingFetched &&
+      !(refetchConfigFromStart && configFetchCutShort);
+
+    if (refetchConfigFromStart) {
+      ConfigRecovery.recordConfigRefetch(pubkey, levelWithSwarmThisPoll);
+    }
 
     if (levelWithSwarmThisPoll) {
       ConfigRecovery.markLocalStateLevelWithSwarm(pubkey);
@@ -798,7 +828,9 @@ export class SwarmPolling {
     node: Snode,
     pubkey: string,
     namespaces: Array<SnodeNamespaces>,
-    type: ConversationTypeEnum
+    type: ConversationTypeEnum,
+    /** fetch the config namespaces from the start rather than from the cursor */
+    refetchConfigFromStart: boolean
   ): Promise<RetrieveMessagesResultsBatched | null> {
     const namespaceLength = namespaces.length;
     if (namespaceLength <= 0) {
@@ -823,11 +855,18 @@ export class SwarmPolling {
         JSON.stringify(namespacesAndLastHashes)
       );
 
+      // The stored cursors are left as they are: the newest hash fetched is written back below, as
+      // on any poll. Message namespaces always go from the cursor, so no message is handled twice.
+      const isConfigNamespace = isConfigNamespaceFor(type);
+      const namespacesAndLastHashesToAsk = namespacesAndLastHashes.map(m =>
+        refetchConfigFromStart && isConfigNamespace(m.namespace) ? { ...m, lastHash: '' } : m
+      );
+
       const allow401s = type === ConversationTypeEnum.GROUPV2;
       const results = await SnodeAPIRetrieve.retrieveNextMessagesNoRetries(
         node,
         pubkey,
-        namespacesAndLastHashes,
+        namespacesAndLastHashesToAsk,
         UserUtils.getOurPubKeyStrFromCache(),
         configHashesToBump,
         allow401s
