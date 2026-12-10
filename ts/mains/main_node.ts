@@ -7,6 +7,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   crashReporter,
   protocol as electronProtocol,
   ipcMain as ipc,
@@ -977,6 +978,13 @@ app.on('web-contents-created', (_createEvent, contents) => {
     attachEvent.preventDefault();
   });
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+});
+
+ipc.handle('clipboard-write-text', async (_event, text: unknown) => {
+  if (typeof text !== 'string') {
+    throw new TypeError('clipboard-write-text expects a string');
+  }
+  await clipboard.writeText(text);
 });
 
 // Ingested in preload.js via a sendSync call

@@ -33,7 +33,7 @@ async function openUrl(url: string) {
 }
 
 async function copyUrl(url: string) {
-  MessageInteraction.copyBodyToClipboard(url);
+  await MessageInteraction.copyBodyToClipboard(url);
   await registerUrlInteraction(url, URLInteraction.COPY);
 }
 

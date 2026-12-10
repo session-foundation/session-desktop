@@ -183,8 +183,8 @@
     "cross-env": "^7.0.3",
     "css-loader": "^7.1.2",
     "csstype": "^3.2.3",
-    "electron": "40.0.0",
-    "electron-builder": "26.7.0",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
     "eslint": "8.57.1",
     "eslint-config-airbnb-base": "^15.0.0",
     "eslint-config-prettier": "10.1.1",
@@ -222,7 +222,7 @@
     "webpack-cli": "6.0.1"
   },
   "engines": {
-    "node": "24.22.1"
+    "node": "24.23.0"
   },
   "build": {
     "appId": "com.loki-project.messenger-desktop",

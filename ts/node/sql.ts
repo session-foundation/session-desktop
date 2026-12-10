@@ -274,7 +274,7 @@ async function initializeSql({
     });
 
     if (button.response === 0) {
-      clipboard.writeText(`Database startup error:\n\n${redactAll(error.stack)}`);
+      await clipboard.writeText(`Database startup error:\n\n${redactAll(error.stack)}`);
     } else {
       closeDbInstance();
       showFailedToStart();

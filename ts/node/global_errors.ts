@@ -19,6 +19,7 @@ function handleError(prefix: string, error: Error): void {
   }
   console.error(`${prefix}:`, formattedError);
 
+  let errorCopied: Promise<void> | undefined;
   if (app.isReady()) {
     // title field is not shown on macOS, so we don't use it
     const buttonIndex = dialog.showMessageBoxSync({
@@ -31,7 +32,7 @@ function handleError(prefix: string, error: Error): void {
     });
 
     if (buttonIndex === 1) {
-      clipboard.writeText(
+      errorCopied = clipboard.writeText(
         `${prefix}\n\n${redactAll(formattedError)}\n\n` +
           `App Version: ${app.getVersion()}\n` +
           `OS: ${os.platform()}`
@@ -42,8 +43,10 @@ function handleError(prefix: string, error: Error): void {
   }
 
   // allow 1s for graceful exit, then kill the app.
+  // The clipboard write is asynchronous and is lost if the app exits before it lands.
   // eslint-disable-next-line more/no-then
-  void Promise.any([() => sleepFor(1000), app.quit()])
+  void Promise.allSettled([errorCopied])
+    .then(() => Promise.any([() => sleepFor(1000), app.quit()]))
     .then(() => app.exit(1))
     .catch(e => {
       console.error('app.quit failed', e.message);

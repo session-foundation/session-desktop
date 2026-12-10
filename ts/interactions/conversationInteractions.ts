@@ -51,11 +51,11 @@ export async function copyPublicKeyByConvoId(convoId: string) {
     }
 
     if (fromWrapper.fullUrlWithPubkey) {
-      window.clipboard.writeText(fromWrapper.fullUrlWithPubkey);
+      await window.clipboard.writeText(fromWrapper.fullUrlWithPubkey);
       ToastUtils.pushCopiedToClipBoard();
     }
   } else {
-    window.clipboard.writeText(convoId);
+    await window.clipboard.writeText(convoId);
   }
 }
 
