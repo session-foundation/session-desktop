@@ -22,7 +22,25 @@ function urlToPath(targetUrl: string, options: { isWindows?: boolean } = {}) {
   return withoutHash;
 }
 
-function createFileHandler({
+/**
+ * True if `target` is `directory` itself or a path inside it.
+ * Comparing the start of the strings is not enough: `/config/Session-other/file` starts with
+ * `/config/Session` without being inside it.
+ */
+export function isPathInside(target: string, directory: string, isWindows: boolean) {
+  const separator = isWindows ? '\\' : '/';
+  // case-insensitive checks on windows
+  const withCasing = (str: string) => (isWindows ? str.toLowerCase() : str);
+  const directoryWithoutTrailingSeparator = withCasing(directory).replace(/[\\/]+$/, '');
+  const targetWithCasing = withCasing(target);
+
+  return (
+    targetWithCasing === directoryWithoutTrailingSeparator ||
+    targetWithCasing.startsWith(`${directoryWithoutTrailingSeparator}${separator}`)
+  );
+}
+
+export function createFileHandler({
   userDataPath,
   installPath,
   isWindows,
@@ -38,17 +56,14 @@ function createFileHandler({
     //   we do in main.js on userDataPath and installPath
 
     const realPath = fs.existsSync(target) ? fs.realpathSync(target) : target;
-    // finally we do case-insensitive checks on windows
-    const properCasing = isWindows ? realPath.toLowerCase() : realPath;
-
     if (!path.isAbsolute(realPath)) {
       console.log(`Warning: denying request to non-absolute path '${realPath}'`);
       return callback();
     }
 
     if (
-      !properCasing.startsWith(isWindows ? userDataPath.toLowerCase() : userDataPath) &&
-      !properCasing.startsWith(isWindows ? installPath.toLowerCase() : installPath)
+      !isPathInside(realPath, userDataPath, isWindows) &&
+      !isPathInside(realPath, installPath, isWindows)
     ) {
       console.log(
         `Warning: denying request to path '${realPath}' (userDataPath: '${userDataPath}', installPath: '${installPath}')`
