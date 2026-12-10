@@ -13,6 +13,29 @@ const ENCODING = 'utf8';
 
 type ValueType = number | string | boolean | null | object;
 
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const RENAME_ATTEMPTS = 10;
+const RENAME_RETRY_MS = 50;
+
+/**
+ * On Windows a rename over a file something else has open (an antivirus or the search indexer)
+ * fails with EPERM, EACCES or EBUSY for a moment, so it is tried again for up to half a second, as
+ * write-file-atomic and graceful-fs do. Synchronous, like the rest of the config.
+ */
+function renameWithRetry(from: string, to: string) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (e) {
+      if (attempt >= RENAME_ATTEMPTS || !RENAME_RETRY_CODES.has(e?.code)) {
+        throw e;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_RETRY_MS);
+    }
+  }
+}
+
 /**
  * Flushes a rename to disk. Windows can't open a folder to flush it, and NTFS records the rename in
  * its journal anyway, so a failure here is not an error.
@@ -76,7 +99,7 @@ export function start(
     } finally {
       closeSync(fd);
     }
-    renameSync(tmpPath, targetPath);
+    renameWithRetry(tmpPath, targetPath);
     syncFolder(dirname(targetPath));
     console.log(`config/set: Saved ${name} config to disk`);
   }
