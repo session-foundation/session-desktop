@@ -138,15 +138,6 @@ function NoPasswordSubSection() {
   );
 }
 
-/** English only for now: these go through Crowdin before this is released, then become tokens. */
-const backupCopy = {
-  label: 'Backups',
-  title: 'Export Backup',
-  description: 'Save your messages and attachments to a folder you can restore in Session Desktop.',
-  needsPassword: 'Set an app password first: a backup is locked with it.',
-  button: 'Export',
-};
-
 function BackupSubSection() {
   const dispatch = getAppDispatch();
   const hasPassword = Boolean(getPasswordHash());
@@ -156,8 +147,10 @@ function BackupSubSection() {
       <PanelWithButtonInline
         textElement={
           <PanelButtonTextWithSubText
-            label={backupCopy.title}
-            subTextLabel={hasPassword ? backupCopy.description : backupCopy.needsPassword}
+            text={{ token: 'backupExport' }}
+            subText={{
+              token: hasPassword ? 'backupExportDescription' : 'backupExportNeedsPassword',
+            }}
             textDataTestId="export-backup-settings-text"
             subTextDataTestId="export-backup-settings-sub-text"
           />
@@ -172,7 +165,7 @@ function BackupSubSection() {
           );
         }}
         buttonColor={SessionButtonColor.PrimaryDark}
-        buttonText={hasPassword ? backupCopy.button : tr('passwordSet')}
+        buttonText={hasPassword ? tr('export') : tr('passwordSet')}
         rowDataTestId="export-backup-settings-row"
         buttonDataTestId="export-backup-settings-button"
       />
@@ -315,7 +308,7 @@ export function PrivacySettingsPage(modalState: UserSettingsModalState) {
       <PanelLabelWithDescription title={{ token: 'passwords' }} />
       <PasswordSubSection />
 
-      <PanelLabelWithDescription title={{ label: backupCopy.label }} />
+      <PanelLabelWithDescription title={{ token: 'backups' }} />
       <BackupSubSection />
     </UserSettingsModalContainer>
   );

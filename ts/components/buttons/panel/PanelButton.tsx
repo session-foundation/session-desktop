@@ -46,8 +46,7 @@ export function PanelLabelWithDescription({
   description,
   dataTestId,
 }: {
-  /** A token, or plain text for copy not in Crowdin yet. */
-  title: TrArgs | { label: string };
+  title: TrArgs;
   extraInlineNode?: ReactNode;
   description?: TrArgs;
   dataTestId?: SessionDataTestId;
@@ -56,7 +55,7 @@ export function PanelLabelWithDescription({
     <StyledPanelLabelWithDescription>
       {/* less space between the label and the description */}
       <StyledPanelLabel data-testid={dataTestId}>
-        {'label' in title ? title.label : <Localizer {...title} />}
+        <Localizer {...title} />
         {extraInlineNode}
       </StyledPanelLabel>
       {description ? (
@@ -217,7 +216,8 @@ type PanelButtonTextBaseProps = {
   color?: string;
 } & ({ text: TrArgs } | { label: string });
 
-export type PanelButtonSubtextProps = ({ subText: TrArgs } | { subTextLabel: string }) & {
+export type PanelButtonSubtextProps = {
+  subText: TrArgs;
   subTextDataTestId: SessionDataTestId;
   subTextColorOverride?: string;
 };
@@ -269,7 +269,7 @@ export const PanelButtonTextWithSubText = (
         color={props.subTextColorOverride || props.color}
         data-testid={props.subTextDataTestId}
       >
-        {'subText' in props ? <Localizer {...props.subText} /> : props.subTextLabel}
+        <Localizer {...props.subText} />
         {props.extraSubTextNode}
       </StyledSubtitle>
     </PanelButtonTextInternal>

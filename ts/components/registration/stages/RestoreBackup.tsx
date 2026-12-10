@@ -2,6 +2,8 @@ import { ipcRenderer } from 'electron';
 import { useState } from 'react';
 import styled from 'styled-components';
 
+import { tr } from '../../../localization/localeTools';
+import type { TokenSimpleNoArgs } from '../../../localization/generated/locales';
 import type { BackupChooseResult, BackupRestoreResult } from '../../../types/backupIpc';
 import { Flex } from '../../basic/Flex';
 import { SessionButton, SessionButtonType } from '../../basic/SessionButton';
@@ -11,30 +13,6 @@ import { SessionSpinner } from '../../loading/spinner/SessionSpinner';
 import { ContinueButton, OnboardDescription, OnboardHeading } from '../components';
 import { BackButtonWithinContainer } from '../components/BackButton';
 
-/** English only for now: these go through Crowdin before this is released, then become tokens. */
-const copy = {
-  heading: 'Restore Backup',
-  description:
-    'Choose a backup folder saved with Export Backup in Session Desktop, then enter the app password the backup was made with.',
-  desktopOnly: 'Backups only work with Session Desktop, not the mobile apps.',
-  choose: 'Choose Backup',
-  chooseAnother: 'Choose Another Backup',
-  backupFrom: (date: string) => `Backup from ${date}`,
-  passwordPlaceholder: 'Enter the backup password',
-  wrongPassword: 'Incorrect password',
-  checking: 'Checking backup…',
-  restoring: 'Restoring backup… This can take a few minutes with many attachments.',
-  invalid: {
-    'not-a-backup': "That folder isn't a Session backup.",
-    incomplete: 'That backup is incomplete: it may not have finished saving.',
-    'newer-version':
-      'That backup was made with a newer version of Session. Update Session, then try again.',
-    damaged: "That backup is damaged and can't be restored.",
-    unreadable: "That backup can't be read.",
-  },
-  failed: "The backup couldn't be restored.",
-};
-
 const StyledStatus = styled.p<{ $error?: boolean }>`
   margin: 0;
   font-size: var(--font-size-sm);
@@ -42,10 +20,21 @@ const StyledStatus = styled.p<{ $error?: boolean }>`
   color: ${props => (props.$error ? 'var(--danger-color)' : 'var(--text-secondary-color)')};
 `;
 
-const restoreErrors: Partial<Record<BackupRestoreResult['result'], string>> = {
-  'wrong-password': copy.wrongPassword,
-  incomplete: copy.invalid.incomplete,
-  'newer-version': copy.invalid['newer-version'],
+const invalidBackupErrors: Record<
+  Extract<BackupChooseResult, { result: 'invalid' }>['reason'],
+  TokenSimpleNoArgs
+> = {
+  'not-a-backup': 'backupNotABackup',
+  incomplete: 'backupIncomplete',
+  'newer-version': 'backupNewerVersion',
+  damaged: 'backupDamaged',
+  unreadable: 'backupUnreadable',
+};
+
+const restoreErrors: Partial<Record<BackupRestoreResult['result'], TokenSimpleNoArgs>> = {
+  'wrong-password': 'passwordIncorrect',
+  incomplete: 'backupIncomplete',
+  'newer-version': 'backupNewerVersion',
 };
 
 type Chosen = { folder: string; createdAt: string };
@@ -71,11 +60,11 @@ export const RestoreBackup = () => {
         setPassword('');
       } else if (answer.result === 'invalid') {
         setChosen(undefined);
-        setError(copy.invalid[answer.reason]);
+        setError(tr(invalidBackupErrors[answer.reason]));
       }
     } catch (e) {
       setChosen(undefined);
-      setError(copy.invalid.unreadable);
+      setError(tr('backupUnreadable'));
     } finally {
       setProgress(undefined);
     }
@@ -98,9 +87,9 @@ export const RestoreBackup = () => {
         setRestarting(true);
         return;
       }
-      setError(restoreErrors[answer.result] ?? copy.failed);
+      setError(tr(restoreErrors[answer.result] ?? 'backupRestoreFailed'));
     } catch (e) {
-      setError(copy.failed);
+      setError(tr('backupRestoreFailed'));
     } finally {
       setProgress(undefined);
     }
@@ -119,24 +108,24 @@ export const RestoreBackup = () => {
         $alignItems="flex-start"
         $margin="0 0 0 8px"
       >
-        <OnboardHeading>{copy.heading}</OnboardHeading>
+        <OnboardHeading>{tr('backupRestore')}</OnboardHeading>
         <SpacerSM />
-        <OnboardDescription>{copy.description}</OnboardDescription>
+        <OnboardDescription>{tr('backupRestoreDescription')}</OnboardDescription>
         <SpacerSM />
         <OnboardDescription style={{ color: 'var(--warning-color)' }}>
-          {copy.desktopOnly}
+          {tr('backupDesktopOnly')}
         </OnboardDescription>
         <SpacerLG />
         {chosen ? (
           <>
             <StyledStatus data-testid="restore-backup-status">
-              {copy.backupFrom(new Date(chosen.createdAt).toLocaleString())}
+              {tr('backupFrom', { date: new Date(chosen.createdAt).toLocaleString() })}
             </StyledStatus>
             <SpacerSM />
             <SimpleSessionInput
               type="password"
-              ariaLabel={copy.passwordPlaceholder}
-              placeholder={copy.passwordPlaceholder}
+              ariaLabel={tr('backupRestorePasswordPlaceholder')}
+              placeholder={tr('backupRestorePasswordPlaceholder')}
               value={password}
               autoFocus={true}
               onValueChanged={value => {
@@ -165,7 +154,7 @@ export const RestoreBackup = () => {
             <Flex $container={true} $alignItems="center" $flexGap="var(--margins-sm)">
               <SessionSpinner $loading={true} $height="20px" $width="56px" />
               <StyledStatus data-testid="restore-backup-progress">
-                {progress === 'checking' ? copy.checking : copy.restoring}
+                {progress === 'checking' ? tr('backupChecking') : tr('backupRestoring')}
               </StyledStatus>
             </Flex>
           </>
@@ -178,9 +167,9 @@ export const RestoreBackup = () => {
           </>
         ) : null}
         <SessionButton
-          ariaLabel={copy.choose}
+          ariaLabel={tr('backupChoose')}
           buttonType={chosen ? SessionButtonType.Simple : SessionButtonType.Outline}
-          text={chosen ? copy.chooseAnother : copy.choose}
+          text={chosen ? tr('backupChooseAnother') : tr('backupChoose')}
           onClick={choose}
           disabled={busy}
           dataTestId="restore-backup-choose-button"

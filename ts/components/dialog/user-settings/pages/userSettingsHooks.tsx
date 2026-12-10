@@ -44,8 +44,7 @@ export function useUserSettingsTitle(page: UserSettingsModalState | undefined) {
           ? tr('passwordChange')
           : tr('passwordSet');
     case 'export-backup':
-      // English only for now: goes through Crowdin before release.
-      return 'Export Backup';
+      return tr('backupExport');
     case 'pro':
     case 'proNonOriginating':
       return '';

@@ -74,8 +74,7 @@ export const Start = () => {
         }}
         // Secondary text, as Export Logs on the mobile clients' start up error screens.
         style={{ color: 'var(--text-secondary-color)' }}
-        // English only for now: goes through Crowdin before release.
-        text="Restore Backup"
+        text={tr('backupRestore')}
         dataTestId="restore-backup-button"
       />
       <SpacerSM />

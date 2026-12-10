@@ -1264,7 +1264,7 @@ ipc.handle('backup-export', async (_event, password: unknown): Promise<BackupExp
   }
   const destination = await pickFolder({
     properties: ['openDirectory', 'createDirectory'],
-    buttonLabel: 'Export Here',
+    buttonLabel: tr('backupExportHere'),
   });
   if (!destination) {
     return { result: 'cancelled' };
@@ -1292,7 +1292,10 @@ ipc.handle('backup-export', async (_event, password: unknown): Promise<BackupExp
 
 ipc.handle('backup-choose', async (): Promise<BackupChooseResult> => {
   checkedBackup = undefined;
-  const folder = await pickFolder({ properties: ['openDirectory'], buttonLabel: 'Restore' });
+  const folder = await pickFolder({
+    properties: ['openDirectory'],
+    buttonLabel: tr('backupRestoreHere'),
+  });
   if (!folder) {
     return { result: 'cancelled' };
   }
