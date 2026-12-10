@@ -9,10 +9,12 @@ describe('sent five messages', () => {
   let stored: Record<string, unknown>;
   let inDatabase: number;
   let setSettingValue: Sinon.SinonStub;
+  let countQuery: (upTo: number) => Promise<number>;
 
   beforeEach(() => {
     stored = {};
     inDatabase = 0;
+    countQuery = async upTo => Math.min(inDatabase, upTo);
     TestUtils.stubWindowLog();
     setSettingValue = Sinon.stub().callsFake(async (key: string, value: unknown) => {
       stored[key] = value;
@@ -26,7 +28,7 @@ describe('sent five messages', () => {
       stored[key] = value;
     });
     TestUtils.stubData('getOutgoingMessageCountOutsideCommunities').callsFake(
-      async (upTo: number) => Math.min(inDatabase, upTo)
+      async (upTo: number) => countQuery(upTo)
     );
   });
 
@@ -53,6 +55,30 @@ describe('sent five messages', () => {
 
   it('counts sends that happen at the same time', async () => {
     await Promise.all([1, 2, 3, 4, 5].map(() => refreshSentFiveMessages({ justSent: true })));
+    expect(stored[SettingsKey.sentMessagesCounted]).to.eq(5);
+    expect(stored[SettingsKey.sentFiveMessages]).to.eq(true);
+  });
+
+  it('sees the fifth send when it lands while an earlier check is still counting', async () => {
+    let releaseQuery: () => void = () => {};
+    const slowQuery = new Promise<void>(resolve => {
+      releaseQuery = resolve;
+    });
+    stored[SettingsKey.sentMessagesCounted] = 3;
+    countQuery = async () => {
+      await slowQuery;
+      return 0;
+    };
+
+    const fourth = refreshSentFiveMessages({ justSent: true });
+    // The fourth send's check is now waiting on the database count.
+    await new Promise(resolve => {
+      setImmediate(resolve);
+    });
+    const fifth = refreshSentFiveMessages({ justSent: true });
+    releaseQuery();
+    await Promise.all([fourth, fifth]);
+
     expect(stored[SettingsKey.sentMessagesCounted]).to.eq(5);
     expect(stored[SettingsKey.sentFiveMessages]).to.eq(true);
   });

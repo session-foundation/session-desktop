@@ -43,6 +43,15 @@ export async function refreshSentFiveMessages({ justSent = false }: { justSent?:
     // `put` updates the cached value before it awaits, so two sends at once both count.
     await Storage.put(SettingsKey.sentMessagesCounted, sentCount() + 1);
   }
+  // A check already running may have read the stored count before this send: wait for it, then
+  // check again, so the send that reaches 5 is always seen.
+  const waitedFor = pending;
+  if (waitedFor) {
+    await waitedFor;
+    if (Storage.getBoolOr(SettingsKey.sentFiveMessages, false)) {
+      return;
+    }
+  }
   if (!pending) {
     pending = check()
       .catch(e => window.log.warn('refreshSentFiveMessages failed:', e.message))
