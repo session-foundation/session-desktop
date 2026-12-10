@@ -289,7 +289,7 @@
     "linux": {
       "category": "Network;InstantMessaging;Chat",
       "target": "deb",
-      "icon": "build/icon-linux.icns",
+      "icon": "build/icons",
       "files": [
         "node_modules/@img/sharp-libvips*",
         "!node_modules/@img/sharp-libvips*/lib/*.a*",

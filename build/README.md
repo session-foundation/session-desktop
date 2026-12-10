@@ -8,7 +8,7 @@ The current source file is [build/session_icon_source_1024px.png](./session_icon
 
 ### Linux
 
-Build binaries on github actions, get the zip with the deb+appImage, extract it, all the icons are in a `.icons-set` folder, and you can copy paste them into [build/icons](./icons/).
+Export the 1024px source at 16, 32, 48, 64, 128, 256, 512 and 1024 pixels into [build/icons](./icons/), named `<size>x<size>.png` (e.g. `256x256.png`): electron-builder ignores any other name in that folder.
 
 ### macOS
 
