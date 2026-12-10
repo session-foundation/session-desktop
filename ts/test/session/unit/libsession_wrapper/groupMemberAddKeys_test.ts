@@ -30,7 +30,7 @@ import { toFixedUint8ArrayOfLength } from '../../../../types/sqlSharedTypes';
 const { expect } = chai;
 
 /**
- * Which keys messages an admin's device makes when it adds members to a group.
+ * These tests check which keys messages an admin's device makes when it adds members to a group.
  *
  * The group's wrapper here is the real libSession wrapper, and every call the app makes to it goes
  * through, so what the wrapper would push afterwards is what libSession itself holds pending. The
@@ -52,10 +52,8 @@ describe('Adding members to a group: the keys messages made', () => {
     ).createGroup();
     groupPk = created.pubkeyHex;
     admin = new MetaGroupWrapperNode({
-      groupEd25519Pubkey: toFixedUint8ArrayOfLength(
-        HexString.fromHexString(groupPk.slice(2)),
-        32
-      ).buffer,
+      groupEd25519Pubkey: toFixedUint8ArrayOfLength(HexString.fromHexString(groupPk.slice(2)), 32)
+        .buffer,
       groupEd25519Secretkey: created.secretKey,
       metaDumped: null,
       userEd25519Secretkey: toFixedUint8ArrayOfLength(adminKeys.ed25519KeyPair.privateKey, 64)
@@ -161,12 +159,13 @@ describe('Adding members to a group: the keys messages made', () => {
   });
 
   it('a member invited without history still rekeys the group', async () => {
-    // The same fixture with the member added without history, so the test above reached the point
-    // where a rekey would be made.
+    // This is the same fixture with the member added without history. It shows that the test above
+    // reached the point where a rekey would be made.
     await addMembers({ withHistory: [], withoutHistory: [TestUtils.generateFakePubKeyStr()] });
 
     expect(pushStub.calledOnce, 'PREMISE: the change was pushed').to.be.true;
-    expect(pushStub.firstCall.args[0].supplementalKeysSubRequest, 'no supplemental').to.be.undefined;
+    expect(pushStub.firstCall.args[0].supplementalKeysSubRequest, 'no supplemental').to.be
+      .undefined;
     expect(workerCalls, 'a rekey is asked for').to.include('keyRekey');
     expect(admin.push().groupKeys, 'and libSession holds the new keys message to push').to.not.be
       .null;
