@@ -34,8 +34,9 @@ const PLAIN_KEY = 'key';
 /** The key sealed by `safeStorage`, base64. */
 const SEALED_KEY = 'encryptedKey';
 /**
- * The Linux backend that sealed it. A different backend can't open it, and may not even fail to:
- * remembering it turns that into an error instead of a wrong key.
+ * The Linux backend that sealed it. A different backend may still open it (KDE Plasma 6 reports the
+ * same wallet as kwallet6 that Plasma 5 reported as kwallet5), so it is tried. Remembering it lets
+ * a failure there say the keychain changed, which Retry may fix, rather than that the key is lost.
  */
 const SEALED_BACKEND = 'encryptedKeyBackend';
 
@@ -108,17 +109,17 @@ function sealKey(deps: DatabaseKeyDeps, key: string): boolean {
 
 function unsealKey(deps: DatabaseKeyDeps, sealedBase64: string): string {
   const { config, sealer, platform } = deps;
-  if (platform === 'linux') {
-    const sealedWith = config.get(SEALED_BACKEND);
-    const current = sealer.getSelectedStorageBackend();
-    if (typeof sealedWith === 'string' && sealedWith !== current) {
-      throw new DatabaseKeyUnavailableError(
-        `The database key was sealed with ${sealedWith} and the keychain in use is ${current}`
-      );
-    }
-  }
+  const sealedWith = platform === 'linux' ? config.get(SEALED_BACKEND) : undefined;
+  const current = platform === 'linux' ? sealer.getSelectedStorageBackend() : undefined;
+  const backendChanged = typeof sealedWith === 'string' && sealedWith !== current;
+  const changedText = backendChanged
+    ? `; it was sealed with ${sealedWith} and the keychain in use is ${current}`
+    : '';
+
   if (!sealer.isEncryptionAvailable()) {
-    throw new DatabaseKeyUnavailableError('The keychain holding the database key is not available');
+    throw new DatabaseKeyUnavailableError(
+      `The keychain holding the database key is not available${changedText}`
+    );
   }
 
   let key: string;
@@ -126,11 +127,21 @@ function unsealKey(deps: DatabaseKeyDeps, sealedBase64: string): string {
     key = sealer.decryptString(Buffer.from(sealedBase64, 'base64'));
   } catch (e) {
     throw new DatabaseKeyUnavailableError(
-      `The keychain could not unseal the database key (${errorText(e)})`
+      `The keychain could not unseal the database key (${errorText(e)})${changedText}`
     );
   }
   if (!VALID_KEY.test(key)) {
+    // From another keychain this is that keychain's failure, not a lost key.
+    if (backendChanged) {
+      throw new DatabaseKeyUnavailableError(
+        `The keychain did not return a valid database key${changedText}`
+      );
+    }
     throw new DatabaseKeyMissingError('The keychain returned a database key that is not valid');
+  }
+  if (backendChanged && current) {
+    console.info(`database key: unsealed by ${current}, sealed with ${sealedWith}`);
+    config.set(SEALED_BACKEND, current);
   }
   return key;
 }

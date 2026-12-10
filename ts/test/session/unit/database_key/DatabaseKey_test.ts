@@ -148,9 +148,31 @@ describe('database key', () => {
       expect(config.values).to.deep.eq({ encryptedKey: sealedOf(KEY) });
     });
 
-    it('is not handed to a different Linux backend', () => {
+    it('is opened by a renamed Linux backend that can still unseal it, which is then recorded', () => {
+      deps.platform = 'linux';
+      sealer.backend = 'kwallet6';
+      config.set('encryptedKeyBackend', 'kwallet5');
+
+      expect(getDatabaseKey(deps, { databaseExists: true })).to.eq(KEY);
+      expect(config.values.encryptedKeyBackend).to.eq('kwallet6');
+    });
+
+    it('can be retried, naming both backends, when a different Linux backend cannot unseal it', () => {
       deps.platform = 'linux';
       config.set('encryptedKeyBackend', 'kwallet5');
+      sealer.failDecrypt = true;
+
+      expect(() => getDatabaseKey(deps, { databaseExists: true })).to.throw(
+        DatabaseKeyUnavailableError,
+        /kwallet5.*gnome_libsecret/
+      );
+      expect(config.values.encryptedKeyBackend).to.eq('kwallet5');
+    });
+
+    it('is not reported missing when a different Linux backend returns something else', () => {
+      deps.platform = 'linux';
+      config.set('encryptedKeyBackend', 'kwallet5');
+      config.set('encryptedKey', Buffer.from('sealed:not a key').toString('base64'));
 
       expect(() => getDatabaseKey(deps, { databaseExists: true })).to.throw(
         DatabaseKeyUnavailableError,
