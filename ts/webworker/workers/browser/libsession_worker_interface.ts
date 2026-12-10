@@ -634,6 +634,10 @@ export const MetaGroupWrapperActions: MetaGroupWrapperActionsCalls = {
     callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'keysNeedsRekey']) as Promise<
       ReturnType<MetaGroupWrapperActionsCalls['keysNeedsRekey']>
     >,
+  keysRekeyPending: async (groupPk: GroupPubkeyType) =>
+    callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'keysRekeyPending']) as Promise<
+      ReturnType<MetaGroupWrapperActionsCalls['keysRekeyPending']>
+    >,
   keyGetAll: async (groupPk: GroupPubkeyType) =>
     callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'keyGetAll']) as Promise<
       ReturnType<MetaGroupWrapperActionsCalls['keyGetAll']>

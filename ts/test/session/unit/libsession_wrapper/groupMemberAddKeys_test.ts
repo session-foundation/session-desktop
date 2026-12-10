@@ -37,6 +37,7 @@ const { expect } = chai;
  * rest of the app around the change is stubbed.
  */
 describe('Adding members to a group: the keys messages made', () => {
+  const storedAt = 1_700_000_000_000;
   let groupPk: GroupPubkeyType;
   let admin: MetaGroupWrapperNode;
   let workerCalls: Array<string>;
@@ -63,7 +64,7 @@ describe('Adding members to a group: the keys messages made', () => {
     admin.memberConstructAndSet(us);
     admin.memberSetPromotionAccepted(us);
     admin.keyRekey();
-    admin.loadKeyMessage('firstrekeyhash', admin.push().groupKeys!.data, 1_700_000_000_000);
+    admin.loadKeyMessage('firstrekeyhash', admin.push().groupKeys!.data, storedAt);
     admin.metaDump();
 
     const group = {
@@ -127,6 +128,17 @@ describe('Adding members to a group: the keys messages made', () => {
     Sinon.restore();
   });
 
+  /** This is a wrapper for the group on a device of a member that is not an admin. */
+  function memberWrapper(userSecretKey: Uint8Array) {
+    return new MetaGroupWrapperNode({
+      groupEd25519Pubkey: toFixedUint8ArrayOfLength(HexString.fromHexString(groupPk.slice(2)), 32)
+        .buffer,
+      groupEd25519Secretkey: null,
+      metaDumped: null,
+      userEd25519Secretkey: toFixedUint8ArrayOfLength(userSecretKey, 64).buffer,
+    });
+  }
+
   async function addMembers({
     withHistory,
     withoutHistory,
@@ -156,6 +168,34 @@ describe('Adding members to a group: the keys messages made', () => {
     ).to.be.instanceOf(StoreGroupKeysSubRequest);
     expect(workerCalls, 'no rekey is asked for').to.not.include('keyRekey');
     expect(admin.push().groupKeys, 'and libSession holds no new keys message to push').to.be.null;
+  });
+
+  it('a member invited with history while a rekey is pending gets the supplemental and a rekey', async () => {
+    // A removal rekeyed the group, and that rekey has not come back from the swarm yet.
+    admin.keyRekey();
+    expect(admin.keysRekeyPending(), 'PREMISE: a rekey is pending').to.be.true;
+    const invitedKeys = await TestUtils.generateUserKeyPairs();
+    const invited = invitedKeys.x25519KeyPair.pubkeyHex as PubkeyType;
+
+    await addMembers({ withHistory: [invited], withoutHistory: [] });
+
+    expect(pushStub.calledOnce, 'PREMISE: the change was pushed').to.be.true;
+    const supplemental = pushStub.firstCall.args[0].supplementalKeysSubRequest;
+    expect(supplemental, 'the supplemental is pushed').to.be.instanceOf(StoreGroupKeysSubRequest);
+    expect(workerCalls, 'and a rekey is asked for').to.include('keyRekey');
+
+    const fromSupplemental = memberWrapper(invitedKeys.ed25519KeyPair.privateKey);
+    fromSupplemental.loadKeyMessage('supplementhash', supplemental.encryptedData, storedAt);
+    expect(
+      fromSupplemental.keyGetCurrentGen(),
+      'PREMISE: the supplemental carries only the generation the admin had loaded'
+    ).to.be.eq(0);
+    const fromRekey = memberWrapper(invitedKeys.ed25519KeyPair.privateKey);
+    fromRekey.loadKeyMessage('rekeyhash', admin.push().groupKeys!.data, storedAt);
+    expect(
+      fromRekey.keyGetCurrentGen(),
+      'the rekey gives the invited member the pending generation'
+    ).to.be.eq(1);
   });
 
   it('a member invited without history still rekeys the group', async () => {
