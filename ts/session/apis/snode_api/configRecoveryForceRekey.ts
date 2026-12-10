@@ -128,17 +128,26 @@ async function forceRekeyIfPossible(
 
 /**
  * Rekeys when libSession asks this admin to, which it does once the supplementals against the
- * newest generation outweigh that generation's full rekey. libSession never asks a member.
+ * newest generation outweigh that generation's full rekey, or when two rekeys share the newest
+ * generation. libSession never asks a member.
  *
  * The rekey is encrypted to this device's members config, so it is made only when the poll running
  * now has merged its info and members messages and left local state level with the swarm. A member
  * added in the same poll as the supplemental that made libSession ask is then in that config. A poll
  * that is not level makes no rekey, and libSession keeps asking until one is made, so a later level
  * poll makes it.
+ *
+ * No rekey is made while this device's own rekey has not been loaded back. libSession keeps
+ * reporting a collision until it is, and a second rekey made in that time collides with the first
+ * if the first was already pushed. Whether a rekey is needed is worked out again from the keys held
+ * each time, so once the pending rekey loads, libSession asks again only if one is still needed.
  */
 async function rekeyIfLibSessionAsks(groupPk: GroupPubkeyType): Promise<boolean> {
   try {
     if (!ConfigRecovery.localStateIsLevelAsOfCurrentPoll(groupPk)) {
+      return false;
+    }
+    if (await MetaGroupWrapperActions.keysRekeyPending(groupPk)) {
       return false;
     }
     if (!(await MetaGroupWrapperActions.keysNeedsRekey(groupPk))) {

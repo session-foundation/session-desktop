@@ -1340,6 +1340,9 @@ describe('ConfigRecovery (groups)', () => {
       Sinon.stub(MetaGroupWrapperActions, 'keysNeedsRekey').callsFake(async () =>
         admin.keysNeedsRekey()
       );
+      Sinon.stub(MetaGroupWrapperActions, 'keysRekeyPending').callsFake(async () =>
+        admin.keysRekeyPending()
+      );
       Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').resolves({
         groupInfo: [],
         groupMember: [],
@@ -1403,6 +1406,79 @@ describe('ConfigRecovery (groups)', () => {
         'the poll that is level makes it'
       ).to.be.true;
       expect(admin.push().groupKeys).to.not.be.null;
+    });
+
+    it('an admin with its own rekey pending makes no second rekey for a collision, and rekeys once it loads if still asked', async () => {
+      const { wrapper, rekey } = await realGroup();
+      // Two other admin devices each added a different member and rekeyed from the same
+      // generation, so their rekeys collide. With the same members they would make the same key.
+      const rekeyFrom = (base: Uint8Array) => {
+        const other = wrapper();
+        other.loadKeyMessage('rekeyhash', base, storedAt);
+        other.memberConstructAndSet(TestUtils.generateFakePubKeyStr());
+        other.keyRekey();
+        return other.push().groupKeys!.data;
+      };
+      const device = wrapper();
+      device.loadKeyMessage('rekeyhash', rekey, storedAt);
+      device.loadKeyMessage('otherrekeyhashB', rekeyFrom(rekey), storedAt);
+      device.loadKeyMessage('otherrekeyhashC', rekeyFrom(rekey), storedAt);
+      expect(device.keysNeedsRekey(), 'PREMISE: the collision makes libSession ask').to.be.true;
+
+      const rekeyStub = Sinon.stub(MetaGroupWrapperActions, 'keyRekey').callsFake(async () =>
+        device.keyRekey()
+      );
+      Sinon.stub(MetaGroupWrapperActions, 'keysNeedsRekey').callsFake(async () =>
+        device.keysNeedsRekey()
+      );
+      Sinon.stub(MetaGroupWrapperActions, 'keysRekeyPending').callsFake(async () =>
+        device.keysRekeyPending()
+      );
+      const levelPoll = () => {
+        ConfigRecovery.beginPollForSwarm(groupPk);
+        ConfigRecovery.markLocalStateLevelWithSwarm(groupPk);
+      };
+
+      levelPoll();
+      expect(await ConfigRecoveryForceRekey.rekeyIfLibSessionAsks(groupPk), 'the admin rekeys').to
+        .be.true;
+      const ownRekey = device.push().groupKeys!.data;
+      expect(
+        device.keysNeedsRekey(),
+        'PREMISE: libSession still reports the collision while that rekey is pending'
+      ).to.be.true;
+
+      levelPoll();
+      expect(
+        await ConfigRecoveryForceRekey.rekeyIfLibSessionAsks(groupPk),
+        'a later level poll makes no second rekey while the first is pending'
+      ).to.be.false;
+      expect(rekeyStub.callCount).to.be.eq(1);
+      expect(device.push().groupKeys!.data, 'and the pending rekey is unchanged').to.be.deep.eq(
+        ownRekey
+      );
+
+      // Another admin device had rekeyed into the same next generation, and both messages load.
+      const sameNextGeneration = wrapper();
+      sameNextGeneration.loadKeyMessage('rekeyhash', rekey, storedAt);
+      sameNextGeneration.loadKeyMessage('otherrekeyhashB', rekeyFrom(rekey), storedAt);
+      sameNextGeneration.memberConstructAndSet(TestUtils.generateFakePubKeyStr());
+      sameNextGeneration.keyRekey();
+      device.loadKeyMessage('ownrekeyhash', ownRekey, storedAt);
+      device.loadKeyMessage(
+        'samegenerationhash',
+        sameNextGeneration.push().groupKeys!.data,
+        storedAt
+      );
+      expect(device.keysRekeyPending(), 'PREMISE: the own rekey has loaded').to.be.false;
+      expect(device.keysNeedsRekey(), 'PREMISE: the new generation collides').to.be.true;
+
+      levelPoll();
+      expect(
+        await ConfigRecoveryForceRekey.rekeyIfLibSessionAsks(groupPk),
+        'once it has loaded, libSession still asks and the admin rekeys'
+      ).to.be.true;
+      expect(rekeyStub.callCount).to.be.eq(2);
     });
   });
 

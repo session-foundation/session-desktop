@@ -1075,7 +1075,7 @@ describe('SwarmPolling: config recovery on an empty poll', () => {
         keyGetAll: [],
         getGroup: group,
       };
-      const routed = new Set(['metaMerge', 'keysNeedsRekey', 'keyRekey']);
+      const routed = new Set(['metaMerge', 'keysNeedsRekey', 'keysRekeyPending', 'keyRekey']);
       (libsessionWorker.callLibSessionWorker as unknown as Sinon.SinonStub).callsFake(
         async ([, fn, ...args]: any) =>
           routed.has(fn) ? (device as any)[fn](...args) : answers[fn]
