@@ -59,6 +59,7 @@ describe('ConfigRecovery (groups)', () => {
   let groupPk: GroupPubkeyType;
   let us: PubkeyType;
   let sendStub: Sinon.SinonStub;
+  let queueGroupPushStub: Sinon.SinonStub;
 
   /** a clean group we are an ADMIN of, holding one hash in each of the three sub-configs */
   function stubGroup({
@@ -148,6 +149,7 @@ describe('ConfigRecovery (groups)', () => {
     Sinon.stub(UserUtils, 'getOurPubKeyStrFromCache').returns(us);
     Sinon.stub(UserUtils, 'isUsFromCache').callsFake(pk => pk === us);
     Sinon.stub(LibSessionUtil, 'saveDumpsToDb').resolves();
+    queueGroupPushStub = Sinon.stub(GroupSync, 'queueNewJobIfNeeded').resolves();
     // By default libSession has dropped no keys message bytes, and a returned keys hash matches the
     // one stored, so neither call changes anything.
     Sinon.stub(MetaGroupWrapperActions, 'keysUnretainedHashes').resolves([]);
@@ -1276,6 +1278,63 @@ describe('ConfigRecovery (groups)', () => {
       expect(member.needsDump(), 'libSession flags a dump').to.be.true;
       expect(save.calledWith(groupPk), 'and the dump is saved').to.be.true;
     });
+
+    it('a backfill whose captured supplementals make libSession ask for a rekey queues its push', async () => {
+      const { wrapper, rekey } = await realGroup();
+      // Each invite with history issued a supplemental against the rekey's generation.
+      const author = wrapper();
+      author.loadKeyMessage('rekeyhash', rekey, storedAt);
+      const supplementals = Array.from({ length: 16 }, () =>
+        (
+          author as unknown as {
+            generateSupplementKeys: (members: Array<PubkeyType>) => Uint8Array;
+          }
+        ).generateSupplementKeys([TestUtils.generateFakePubKeyStr()])
+      );
+      const supplementHashes = supplementals.map((_s, i) => `supplementhash${i}`);
+      const keysItem = (hash: string, data: Uint8Array) => ({
+        hash,
+        data: fromArrayBufferToBase64(data),
+        timestamp: storedAt,
+        expiration: 2e12,
+      });
+
+      // This device is an admin that holds the rekey's bytes. The supplementals' hashes are
+      // reported active with no bytes held, as a dump from before retention reports them.
+      const admin = wrapper();
+      admin.loadKeyMessage('rekeyhash', rekey, storedAt);
+      routeKeysCallsTo(admin);
+      Sinon.stub(MetaGroupWrapperActions, 'activeHashesByConfig').resolves({
+        groupInfo: [],
+        groupMember: [],
+        groupKeys: ['rekeyhash', ...supplementHashes],
+      });
+      const swarm = [{ pubkey_ed25519: 'ed', ip: '1', port: 1 }] as any;
+      Sinon.stub(SnodePool, 'getSwarmFor').resolves(swarm);
+      Sinon.stub(SnodePool, 'getFreshSwarmFor').resolves(swarm);
+      Sinon.stub(SnodeAPIRetrieve, 'retrieveNextMessagesNoRetries').resolves([
+        {
+          code: 200,
+          namespace: SnodeNamespaces.ClosedGroupKeys,
+          messages: {
+            messages: [
+              keysItem('rekeyhash', rekey),
+              ...supplementals.map((s, i) => keysItem(supplementHashes[i], s)),
+            ],
+          },
+        },
+      ] as any);
+      expect(admin.push().groupKeys, 'PREMISE: no keys message is pending').to.be.null;
+
+      expect(await ConfigRecovery.backfillGroupKeysIfNeeded(groupPk)).to.be.eq('captured');
+
+      expect(admin.push().groupKeys, 'the merge rekeyed').to.not.be.null;
+      const merge = MetaGroupWrapperActions.metaMerge as unknown as Sinon.SinonStub;
+      expect(
+        queueGroupPushStub.calledWith(groupPk) && queueGroupPushStub.calledAfter(merge),
+        'and the push is queued after the merge'
+      ).to.be.true;
+    });
   });
 
   it('a group whose details could not be read is inspected again next round, and re-stored', async () => {
@@ -1423,7 +1482,6 @@ describe('ConfigRecovery (groups)', () => {
     // from metaMerge's count, which is the number of messages it took in.
     function stubMergeTookIn(count: number) {
       Sinon.stub(ConvoHub, 'use').returns({ get: () => undefined } as any);
-      Sinon.stub(GroupSync, 'queueNewJobIfNeeded').resolves();
       const answers: Record<string, unknown> = {
         metaMerge: count,
         infoGet: { isDestroyed: false },
