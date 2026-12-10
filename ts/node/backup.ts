@@ -1,6 +1,17 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  copyFile,
+  cp,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -52,7 +63,22 @@ function fromManifestPath(manifestPath: string) {
   if (path.isAbsolute(relative) || relative.split(path.sep).includes('..')) {
     throw new BackupError('damaged', `Unexpected path in the backup: ${manifestPath}`);
   }
+  // Only the database and attachments are ever restored: never config.json or anything else.
+  if (relative !== DATABASE_FILE && relative.split(path.sep)[0] !== ATTACHMENTS_FOLDER) {
+    throw new BackupError('damaged', `Unexpected file in the backup: ${manifestPath}`);
+  }
   return relative;
+}
+
+/** Throws unless `file` is a regular file (not a link) matching its manifest entry. */
+async function checkFile(file: string, entry: BackupFile) {
+  const info = await lstat(file);
+  if (!info.isFile()) {
+    throw new BackupError('damaged', `Not a plain file: ${entry.path}`);
+  }
+  if (info.size !== entry.size || (await sha256Of(file)) !== entry.sha256) {
+    throw new BackupError('damaged', `Changed since the backup was made: ${entry.path}`);
+  }
 }
 
 async function sha256Of(file: string) {
@@ -119,6 +145,9 @@ export async function writeBackup({
     await mkdir(path.join(building, 'sql'), { recursive: true });
     await exportDatabase(path.join(building, DATABASE_FILE));
 
+    // After the database, on purpose: an attachment is written once, under a new name, and only
+    // then recorded in the database. So a file still being written while it is copied is one this
+    // database copy doesn't refer to, and a cut-short copy of it costs nothing.
     const attachments = path.join(userDataPath, ATTACHMENTS_FOLDER);
     if (existsSync(attachments)) {
       await cp(attachments, path.join(building, ATTACHMENTS_FOLDER), { recursive: true });
@@ -206,11 +235,7 @@ export async function readBackup({
       throw new BackupError('incomplete', `Missing from the backup: ${entry.path}`);
     }
     // eslint-disable-next-line no-await-in-loop
-    const { size } = await stat(file);
-    // eslint-disable-next-line no-await-in-loop
-    if (size !== entry.size || (await sha256Of(file)) !== entry.sha256) {
-      throw new BackupError('damaged', `Changed since the backup was made: ${entry.path}`);
-    }
+    await checkFile(file, entry);
   }
   return manifest;
 }
@@ -222,24 +247,40 @@ export function backupDatabasePath(folder: string) {
 /**
  * Replaces this device's database and attachments with the backup's. The database must already be
  * closed. Config (whether a password is set, the stored key) is the caller's to update.
+ *
+ * Only the files in `manifest` (from `readBackup`) are copied, and each copy is checked against it
+ * again, since the folder may have changed since it was chosen. On a failure the caller removes
+ * what was installed.
  */
 export async function installBackup({
   folder,
+  manifest,
   userDataPath,
 }: {
   folder: string;
+  manifest: BackupManifest;
   userDataPath: string;
 }) {
   const database = path.join(userDataPath, DATABASE_FILE);
-  await mkdir(path.dirname(database), { recursive: true });
   await Promise.all(
     ['', '-wal', '-shm'].map(suffix => rm(`${database}${suffix}`, { force: true }))
   );
-  await cp(path.join(folder, DATABASE_FILE), database);
+  await rm(path.join(userDataPath, ATTACHMENTS_FOLDER), { recursive: true, force: true });
 
-  const attachments = path.join(userDataPath, ATTACHMENTS_FOLDER);
-  await rm(attachments, { recursive: true, force: true });
-  if (existsSync(path.join(folder, ATTACHMENTS_FOLDER))) {
-    await cp(path.join(folder, ATTACHMENTS_FOLDER), attachments, { recursive: true });
+  for (const entry of manifest.files) {
+    const relative = fromManifestPath(entry.path);
+    const source = path.join(folder, relative);
+    const target = path.join(userDataPath, relative);
+    // eslint-disable-next-line no-await-in-loop
+    const info = await lstat(source);
+    if (!info.isFile()) {
+      throw new BackupError('damaged', `Not a plain file: ${entry.path}`);
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await mkdir(path.dirname(target), { recursive: true });
+    // eslint-disable-next-line no-await-in-loop
+    await copyFile(source, target);
+    // eslint-disable-next-line no-await-in-loop
+    await checkFile(target, entry);
   }
 }

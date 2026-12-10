@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -91,11 +92,57 @@ describe('backup', () => {
     mkdirSync(path.join(other, 'attachments.noindex'));
     writeFileSync(path.join(other, 'attachments.noindex', 'stale'), 'stale');
 
-    await installBackup({ folder, userDataPath: other });
+    const manifest = await readBackup({ folder, schemaVersion: 58 });
+
+    await installBackup({ folder, manifest, userDataPath: other });
 
     expect(readFileSync(path.join(other, 'sql', 'db.sqlite'), 'utf8')).to.eq('encrypted database');
     expect(existsSync(path.join(other, 'sql', 'db.sqlite-wal'))).to.eq(false);
     expect(readdirSync(path.join(other, 'attachments.noindex'))).to.deep.eq(['ab']);
+  });
+
+  it('restores only the files the manifest lists', async () => {
+    const folder = await makeBackup();
+    const manifest = await readBackup({ folder, schemaVersion: 58 });
+    writeFileSync(path.join(folder, 'attachments.noindex', 'ab', 'added'), 'added later');
+    writeFileSync(path.join(folder, 'config.json'), '{}');
+    const other = path.join(root, 'other');
+
+    await installBackup({ folder, manifest, userDataPath: other });
+
+    expect(readdirSync(path.join(other, 'attachments.noindex', 'ab'))).to.deep.eq(['abcd']);
+    expect(existsSync(path.join(other, 'config.json'))).to.eq(false);
+  });
+
+  it('refuses a file changed between choosing and restoring', async () => {
+    const folder = await makeBackup();
+    const manifest = await readBackup({ folder, schemaVersion: 58 });
+    writeFileSync(path.join(folder, 'sql', 'db.sqlite'), 'swapped database');
+
+    await expectBackupError(
+      installBackup({ folder, manifest, userDataPath: path.join(root, 'other') }),
+      'damaged'
+    );
+  });
+
+  it('refuses a file replaced by a link', async () => {
+    const folder = await makeBackup();
+    const attachment = path.join(folder, 'attachments.noindex', 'ab', 'abcd');
+    const elsewhere = path.join(root, 'elsewhere');
+    writeFileSync(elsewhere, 'encrypted attachment');
+    rmSync(attachment);
+    symlinkSync(elsewhere, attachment);
+
+    await expectBackupError(readBackup({ folder, schemaVersion: 58 }), 'damaged');
+  });
+
+  it('never restores a file outside the database and attachments', async () => {
+    const folder = await makeBackup();
+    writeFileSync(path.join(folder, 'config.json'), '{}');
+    editManifest(folder, m => {
+      m.files.push({ path: 'config.json', size: 2, sha256: '' });
+    });
+    await expectBackupError(readBackup({ folder, schemaVersion: 58 }), 'damaged');
   });
 
   it('leaves nothing behind when the export fails', async () => {

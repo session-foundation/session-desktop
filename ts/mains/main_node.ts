@@ -95,6 +95,7 @@ import {
   installBackup,
   readBackup,
   writeBackup,
+  type BackupManifest,
 } from '../node/backup';
 import type {
   BackupChooseResult,
@@ -1250,8 +1251,9 @@ async function pickFolder(options: Electron.OpenDialogOptions) {
   return canceled ? undefined : filePaths[0];
 }
 
-// The backup restore may only install, the one the user picked and that we checked.
-let checkedBackupFolder: string | undefined;
+// The backup restore may only install the one the user picked and that we checked, and only the
+// files its manifest lists.
+let checkedBackup: { folder: string; manifest: BackupManifest } | undefined;
 
 ipc.handle('backup-export', async (_event, password: unknown): Promise<BackupExportResult> => {
   // A backup is keyed with the app password, so it needs one, and this one.
@@ -1283,14 +1285,14 @@ ipc.handle('backup-export', async (_event, password: unknown): Promise<BackupExp
 });
 
 ipc.handle('backup-choose', async (): Promise<BackupChooseResult> => {
-  checkedBackupFolder = undefined;
+  checkedBackup = undefined;
   const folder = await pickFolder({ properties: ['openDirectory'], buttonLabel: 'Restore' });
   if (!folder) {
     return { result: 'cancelled' };
   }
   try {
     const manifest = await readBackup({ folder, schemaVersion: sqlNode.getSchemaVersion() });
-    checkedBackupFolder = folder;
+    checkedBackup = { folder, manifest };
     return {
       result: 'ok',
       folder,
@@ -1306,9 +1308,10 @@ ipc.handle('backup-choose', async (): Promise<BackupChooseResult> => {
 ipc.handle(
   'backup-restore',
   async (_event, folder: unknown, password: unknown): Promise<BackupRestoreResult> => {
-    if (typeof folder !== 'string' || folder !== checkedBackupFolder) {
+    if (!checkedBackup || typeof folder !== 'string' || folder !== checkedBackup.folder) {
       return { result: 'not-chosen' };
     }
+    const { manifest } = checkedBackup;
     // Only from onboarding: never over an account.
     if (sqlNode.getItemById('number_id')) {
       return { result: 'has-account' };
@@ -1322,7 +1325,7 @@ ipc.handle(
     const userDataPath = getRealPath(app.getPath('userData'));
     try {
       sqlNode.close();
-      await installBackup({ folder, userDataPath });
+      await installBackup({ folder, manifest, userDataPath });
       // The backup is keyed with its password: start on the password screen, with no stored key.
       userConfig.set('dbHasPassword', true);
       forgetDatabaseKey(databaseKeyDeps());
