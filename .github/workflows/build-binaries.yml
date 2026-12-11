@@ -279,21 +279,35 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.target_branch || github.ref  }}
           submodules: "recursive"
 
+      # MSVC cannot open a source file whose path is longer than MAX_PATH. The wrapper builds
+      # libsodium through libsodium's MSVC project, which reaches its sources through ..\..\..\..
+      # paths, and under the full checkout path some of them pass that limit. Everything that
+      # installs or builds runs from a drive letter mapped onto the checkout instead, which shortens
+      # every path. This can go once session-deps no longer builds libsodium through that project.
+      - name: Map a short drive onto the checkout
+        shell: pwsh
+        run: |
+          subst S: "$env:GITHUB_WORKSPACE"
+
       - name: Setup
         uses: ./actions/setup
         with:
           cache_suffix: "windows_x64"
+          working_directory: 'S:\'
 
       - name: Build
+        working-directory: 'S:\'
         run: pnpm run build
 
         # we want to test on all platforms since some are testing the rendered menus (and are dependent on the platform)
       - name: Unit Test
+        working-directory: 'S:\'
         run: pnpm run test-hoisted
 
       - name: Make release build but do not publish
         # always run this, except on "push" to "master" or alpha releases
         if: ${{ needs.create_draft_release_if_needed.outputs.version_tag == ''  }}
+        working-directory: 'S:\'
         run: pnpm run build-release
 
       - name: Upload artefacts
@@ -305,6 +319,7 @@ jobs:
 
       - name: Make release build & publish
         if: ${{ needs.create_draft_release_if_needed.outputs.version_tag != '' }}
+        working-directory: 'S:\'
         run: pnpm run build-release-publish # No other args needed for windows publish
 
   # We want both arm64 and intel mac builds, and according to this https://docs.github.com/en/actions/using-github-hosted-runners/using-github-hosted-runners/about-github-hosted-runners#supported-runners-and-hardware-resources macos-14 and above is always arm64 and macos-15 is the last intel runner
