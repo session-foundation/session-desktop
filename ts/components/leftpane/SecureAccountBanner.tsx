@@ -1,5 +1,6 @@
 import { useMemo, useState, type SessionDataTestId } from 'react';
 import styled from 'styled-components';
+import useMount from 'react-use/lib/useMount';
 import useUpdate from 'react-use/lib/useUpdate';
 
 import { SettingsKey } from '../../data/settings-key';
@@ -10,9 +11,11 @@ import { userSettingsModal } from '../../state/ducks/modalDialog';
 import { useUserSettingsModal } from '../../state/selectors/modal';
 import {
   useHideRecoveryPasswordEnabled,
+  useSentFiveMessages,
   useViewedRecoveryPassword,
 } from '../../state/selectors/settings';
 import { getPasswordHash, isSignWithRecoveryPhrase, Storage } from '../../util/storage';
+import { refreshSentFiveMessages } from '../../util/sentFiveMessages';
 import { Flex } from '../basic/Flex';
 import { SessionButton, SessionButtonColor, SessionButtonType } from '../basic/SessionButton';
 import { SpacerMD, SpacerSM } from '../basic/Text';
@@ -133,8 +136,9 @@ const Step = ({
   </StyledStep>
 );
 
-function readInputs(recoveryPasswordDone: boolean): SecureAccountInputs {
+function readInputs(recoveryPasswordDone: boolean, promptUnlocked: boolean): SecureAccountInputs {
   return {
+    promptUnlocked,
     recoveryPasswordDone,
     hasAppPassword: Boolean(getPasswordHash()),
     appPasswordSnoozeCount: Number(Storage.get(SettingsKey.appPasswordPromptSnoozeCount)) || 0,
@@ -165,6 +169,10 @@ export const SecureAccountBanner = () => {
   const dispatch = getAppDispatch();
   const forceUpdate = useUpdate();
   const viewedRecoveryPassword = useViewedRecoveryPassword();
+  const sentFiveMessages = useSentFiveMessages();
+  useMount(() => {
+    void refreshSentFiveMessages();
+  });
   const hideRecoveryPassword = useHideRecoveryPasswordEnabled();
   // A password is set from the settings modal: rendering again when it opens or closes picks it up.
   useUserSettingsModal();
@@ -179,7 +187,9 @@ export const SecureAccountBanner = () => {
 
   const recoveryPasswordDone =
     viewedRecoveryPassword || hideRecoveryPassword || Boolean(isSignWithRecoveryPhrase());
-  const inputs = readInputs(recoveryPasswordDone);
+
+  const restoredAccount = Boolean(isSignWithRecoveryPhrase());
+  const inputs = readInputs(recoveryPasswordDone, restoredAccount || sentFiveMessages);
   const pages = getSecureAccountPages(inputs);
   if (!pages.length) {
     return null;

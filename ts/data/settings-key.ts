@@ -72,6 +72,10 @@ export const SettingsKey = {
   appPasswordPromptSnoozeCount: 'appPasswordPromptSnoozeCount',
   /** Until when (ms) the app password page of the Secure your account banner is snoozed. */
   appPasswordPromptSnoozedUntil: 'appPasswordPromptSnoozedUntil',
+  /** Set once 5 messages have been sent outside communities: the Secure your account banner waits for it. */
+  sentFiveMessages: 'sentFiveMessages',
+  /** Messages sent outside communities, counted as they are sent, until 5 are reached. */
+  sentMessagesCounted: 'sentMessagesCounted',
   hideMessageRequests: 'hideMessageRequests',
   identityKey: 'identityKey',
   blocked: 'blocked',

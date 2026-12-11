@@ -171,6 +171,7 @@ export const doAppStartUp = async () => {
         false
       ),
       viewedRecoveryPassword: Storage.getBoolOr(SettingsKey.viewedRecoveryPassword, false),
+      sentFiveMessages: Storage.getBoolOr(SettingsKey.sentFiveMessages, false),
       hideMessageRequests: Storage.getBoolOr(SettingsKey.hideMessageRequests, false),
       hasGiphyIntegrationEnabled: Storage.getBoolOr(SettingsKey.hasGiphyIntegrationEnabled, false),
     })

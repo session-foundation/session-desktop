@@ -403,6 +403,10 @@ async function getUnreadCountByConversation(conversationId: string): Promise<num
  * @param conversationId Conversation for messages to retrieve from
  * @param type outgoing/incoming
  */
+async function getOutgoingMessageCountOutsideCommunities(upTo: number): Promise<number> {
+  return channels.getOutgoingMessageCountOutsideCommunities(upTo);
+}
+
 async function getMessageCountByType(
   conversationId: string,
   type?: MessageDirection
@@ -880,6 +884,7 @@ export const Data = {
   getUnreadCountByConversation,
   markAllAsReadByConversationNoExpiration,
   getMessageCountByType,
+  getOutgoingMessageCountOutsideCommunities,
   getMessagesByConversation,
   getLastMessagesByConversation,
   getLastMessageIdInConversation,
