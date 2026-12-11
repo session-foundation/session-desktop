@@ -10,3 +10,11 @@ onlyBuiltDependencies:
 
 publicHoistPattern:
   - '@img/*'
+
+# libsession_util_nodejs builds libsodium on Windows through libsodium's MSVC project, whose source
+# paths pass MAX_PATH under Desktop's CI checkout. This patch applies session-deps#13
+# (https://github.com/session-foundation/session-deps/pull/13) to the package before its install
+# script builds. Remove it once Desktop uses a wrapper release whose libsession-util includes that
+# change.
+patchedDependencies:
+  libsession_util_nodejs@0.8.0: pnpm-patches/libsession_util_nodejs.patch

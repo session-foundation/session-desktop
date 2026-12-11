@@ -17,6 +17,11 @@ overrides:
   linkify-it: ^5.0.0
   uc.micro: ^2.1.0
 
+patchedDependencies:
+  libsession_util_nodejs@0.8.0:
+    hash: 051d52807521bbd0b96ccfdf5e05c0875d668e2b70f801ff561ebd80529c4e5a
+    path: pnpm-patches/libsession_util_nodejs.patch
+
 importers:
 
   .:
@@ -101,7 +106,7 @@ importers:
         version: 4.1.0
       libsession_util_nodejs:
         specifier: https://github.com/session-foundation/libsession-util-nodejs/releases/download/v0.8.0/libsession_util_nodejs-v0.8.0.tar.gz
-        version: https://github.com/session-foundation/libsession-util-nodejs/releases/download/v0.8.0/libsession_util_nodejs-v0.8.0.tar.gz
+        version: https://github.com/session-foundation/libsession-util-nodejs/releases/download/v0.8.0/libsession_util_nodejs-v0.8.0.tar.gz(patch_hash=051d52807521bbd0b96ccfdf5e05c0875d668e2b70f801ff561ebd80529c4e5a)
       libsodium-wrappers-sumo:
         specifier: 0.7.15
         version: 0.7.15
@@ -10380,7 +10385,7 @@ snapshots:
       prelude-ls: 1.2.1
       type-check: 0.4.0
 
-  libsession_util_nodejs@https://github.com/session-foundation/libsession-util-nodejs/releases/download/v0.8.0/libsession_util_nodejs-v0.8.0.tar.gz:
+  libsession_util_nodejs@https://github.com/session-foundation/libsession-util-nodejs/releases/download/v0.8.0/libsession_util_nodejs-v0.8.0.tar.gz(patch_hash=051d52807521bbd0b96ccfdf5e05c0875d668e2b70f801ff561ebd80529c4e5a):
     dependencies:
       cmake-js: 7.3.1
       node-addon-api: 8.9.2

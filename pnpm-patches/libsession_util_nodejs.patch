@@ -1,0 +1,74 @@
+diff --git a/libsession-util/cmake/session-deps/Deps.cmake b/libsession-util/cmake/session-deps/Deps.cmake
+index 8fe5879..d5efca5 100644
+--- a/libsession-util/cmake/session-deps/Deps.cmake
++++ b/libsession-util/cmake/session-deps/Deps.cmake
+@@ -9,7 +9,7 @@ include_guard(GLOBAL)
+ # If different versions of this script gets loaded from different places we want to defer to the
+ # functions set in the most recent version as it may have fixes or new deps in it that an older
+ # version is missing, and so we let later versions overwrite the functions of earlier versions.
+-set(session_deps_version 1.44)
++set(session_deps_version 1.45)
+ 
+ get_property(_sdep_loaded_version GLOBAL PROPERTY _sdep_loaded_version)
+ 
+diff --git a/libsession-util/cmake/session-deps/deps/extra/libsodium-msvc-runtime.props b/libsession-util/cmake/session-deps/deps/extra/libsodium-msvc-runtime.props
+deleted file mode 100644
+index 4f646a4..0000000
+--- a/libsession-util/cmake/session-deps/deps/extra/libsodium-msvc-runtime.props
++++ /dev/null
+@@ -1,10 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<!-- Imported into libsodium's MSVC project (deps/libsodium.cmake) after its own property sheets, so
+-     that its C runtime, which the project fixes per configuration, follows the consuming build's. -->
+-<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+-  <ItemDefinitionGroup Condition="'$(SessionDepsRuntimeLibrary)' != ''">
+-    <ClCompile>
+-      <RuntimeLibrary>$(SessionDepsRuntimeLibrary)</RuntimeLibrary>
+-    </ClCompile>
+-  </ItemDefinitionGroup>
+-</Project>
+diff --git a/libsession-util/cmake/session-deps/deps/extra/libsodium-msvc.props b/libsession-util/cmake/session-deps/deps/extra/libsodium-msvc.props
+new file mode 100644
+index 0000000..eadbafb
+--- /dev/null
++++ b/libsession-util/cmake/session-deps/deps/extra/libsodium-msvc.props
+@@ -0,0 +1,26 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Imported into libsodium's MSVC project (deps/libsodium.cmake) after its own property sheets and
++     source list. -->
++<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
++  <!-- The project fixes the C runtime per configuration; follow the consuming build's instead. -->
++  <ItemDefinitionGroup Condition="'$(SessionDepsRuntimeLibrary)' != ''">
++    <ClCompile>
++      <RuntimeLibrary>$(SessionDepsRuntimeLibrary)</RuntimeLibrary>
++    </ClCompile>
++  </ItemDefinitionGroup>
++
++  <!-- The project reaches the sources, include and object directories through
++       builds\msvc\vs2022\libsodium\..\..\..\..\, and CL.exe gets those paths as written.  That is
++       41 characters CL counts against MAX_PATH (260), which a deeply nested consumer build runs
++       out of.  Resolve them first, so the longest path is the source root plus 91 characters. -->
++  <PropertyGroup>
++    <RepoRoot>$([MSBuild]::NormalizeDirectory('$(RepoRoot)'))</RepoRoot>
++    <IntDir>$([MSBuild]::NormalizeDirectory('$(IntDir)'))</IntDir>
++  </PropertyGroup>
++  <ItemGroup>
++    <_SessionDepsClCompile Include="@(ClCompile->'%(FullPath)')" />
++    <ClCompile Remove="@(ClCompile)" />
++    <ClCompile Include="@(_SessionDepsClCompile)" />
++    <_SessionDepsClCompile Remove="@(_SessionDepsClCompile)" />
++  </ItemGroup>
++</Project>
+diff --git a/libsession-util/cmake/session-deps/deps/libsodium.cmake b/libsession-util/cmake/session-deps/deps/libsodium.cmake
+index 9531778..a1c226a 100644
+--- a/libsession-util/cmake/session-deps/deps/libsodium.cmake
++++ b/libsession-util/cmake/session-deps/deps/libsodium.cmake
+@@ -43,7 +43,7 @@ if(MSVC)
+           /p:Configuration=ReleaseLIB /p:Platform=${libsodium_platform} ${libsodium_toolset}
+           "/p:OutDir=<SOURCE_DIR>/msvc-out/"
+           "/p:SessionDepsRuntimeLibrary=${sessiondeps_msvc_runtime}"
+-          "/p:ForceImportBeforeCppTargets=${CMAKE_CURRENT_LIST_DIR}/extra/libsodium-msvc-runtime.props"
++          "/p:ForceImportBeforeCppTargets=${CMAKE_CURRENT_LIST_DIR}/extra/libsodium-msvc.props"
+         INSTALL_COMMAND
+           ${CMAKE_COMMAND} -E make_directory ${SESSIONDEPS_DESTDIR}/lib
+           COMMAND ${CMAKE_COMMAND} -E copy <SOURCE_DIR>/msvc-out/libsodium.lib
