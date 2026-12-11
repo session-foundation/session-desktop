@@ -3,6 +3,7 @@ import path from 'path';
 
 import fse from 'fs-extra';
 import { isArrayBuffer, isBuffer, isString } from 'lodash';
+import { toPortableAttachmentPath } from '../../shared/attachments/shared_attachments';
 import {
   decryptAttachmentBufferRenderer,
   encryptAttachmentBufferRenderer,
@@ -17,7 +18,7 @@ export const createReader = (root: string) => {
     if (!isString(relativePath)) {
       throw new TypeError("'relativePath' must be a string");
     }
-    const absolutePath = path.join(root, relativePath);
+    const absolutePath = path.join(root, toPortableAttachmentPath(relativePath));
     const normalized = path.normalize(absolutePath);
     if (!normalized.startsWith(root)) {
       throw new Error('Invalid relative path');
@@ -72,7 +73,7 @@ const createWriterForExisting = (root: string) => {
       throw new TypeError("'arrayBuffer' must be an array buffer");
     }
 
-    const absolutePath = path.join(root, relativePath);
+    const absolutePath = path.join(root, toPortableAttachmentPath(relativePath));
     const normalized = path.normalize(absolutePath);
     if (!normalized.startsWith(root)) {
       throw new Error('Invalid relative path');
@@ -110,12 +111,13 @@ const getRelativePath = (name: string) => {
   }
 
   const prefix = name.slice(0, 2);
-  return path.join(prefix, name);
+  // Always `/`, so the database reads the same on every platform.
+  return `${prefix}/${name}`;
 };
 
 //      createAbsolutePathGetter :: RootPath -> RelativePath -> AbsolutePath
 export const createAbsolutePathGetter = (rootPath: string) => (relativePath: string) => {
-  const absolutePath = path.join(rootPath, relativePath);
+  const absolutePath = path.join(rootPath, toPortableAttachmentPath(relativePath));
   const normalized = path.normalize(absolutePath);
   if (!normalized.startsWith(rootPath)) {
     throw new Error('Invalid relative path');

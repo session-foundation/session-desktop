@@ -1,5 +1,5 @@
 /* eslint-disable no-restricted-syntax */
-import { type Database, type StatementParameters } from '@signalapp/sqlcipher';
+import SQL, { type Database, type StatementParameters } from '@signalapp/sqlcipher';
 import fs from 'fs';
 import path from 'path';
 
@@ -78,7 +78,11 @@ import {
 import { MessageAttributes, MessageDeletedType } from '../models/messageType';
 import { SignalService } from '../protobuf';
 import { DURATION } from '../session/constants';
-import { createDeleter, getAttachmentsPath } from '../shared/attachments/shared_attachments';
+import {
+  createDeleter,
+  getAttachmentsPath,
+  toPortableAttachmentPath,
+} from '../shared/attachments/shared_attachments';
 import { ed25519Str } from '../session/utils/String';
 import {
   getSQLCipherIntegrityCheck,
@@ -156,15 +160,91 @@ function openAndSetUpSQLCipher(filePath: string, { key }: { key: string }) {
   return openAndMigrateDatabase(filePath, key);
 }
 
+/**
+ * How a key or password is given to SQLCipher: a password (anything not all hex) has a key derived
+ * from it, a hex string is the key itself. Keying a database any other way won't open it.
+ */
+function sqlKeyValue(key: string) {
+  const deriveKey = HEX_KEY.test(key);
+  return deriveKey ? `'${key}'` : `"x'${key}'"`;
+}
+
 function setSQLPassword(password: string) {
   if (!assertGlobalInstance()) {
     throw new Error('setSQLPassword: db is not initialized');
   }
 
-  // If the password isn't hex then we need to derive a key from it
-  const deriveKey = HEX_KEY.test(password);
-  const value = deriveKey ? `'${password}'` : `"x'${password}'"`;
-  assertGlobalInstance().pragma(`rekey = ${value}`);
+  assertGlobalInstance().pragma(`rekey = ${sqlKeyValue(password)}`);
+}
+
+/** The open database's migration version. */
+function getSchemaVersion() {
+  const row = assertGlobalInstance()
+    .prepare('SELECT MAX(version) AS version FROM loki_schema;')
+    .get<{ version?: number }>();
+  return row?.version ?? 0;
+}
+
+/**
+ * Writes an encrypted copy of the open database to `file`, keyed with `password` exactly as the
+ * database itself is, so the copy opens with the same password. Safe while the app is running: it
+ * reads through the open connection, so it sees one consistent state.
+ */
+function exportDatabaseWithPassword(file: string, password: string) {
+  const db = assertGlobalInstance();
+  const userVersion = db.pragma('user_version', { simple: true });
+  const autoVacuum = db.pragma('auto_vacuum', { simple: true });
+  db.prepare(`ATTACH DATABASE $file AS backup KEY ${sqlKeyValue(password)};`).run({ file });
+  try {
+    // Set before any table exists, or it can't change.
+    db.pragma(`backup.auto_vacuum = ${Number(autoVacuum)}`);
+    db.prepare("SELECT sqlcipher_export('backup');").get();
+    // Not copied by sqlcipher_export, and the migrations rely on it.
+    db.pragma(`backup.user_version = ${Number(userVersion)}`);
+  } finally {
+    db.exec('DETACH DATABASE backup;');
+  }
+}
+
+export type BackupDatabaseCheck =
+  | { result: 'ok'; schemaVersion: number }
+  | { result: 'missing' }
+  | { result: 'wrong-password' };
+
+/**
+ * Whether `password` opens the backup's database at `file`, and if so the migration version that
+ * database records. Never leaves a file behind that wasn't there.
+ */
+function checkBackupDatabase(file: string, password: string): BackupDatabaseCheck {
+  const before = fs.statSync(file, { throwIfNoEntry: false });
+  if (!before) {
+    return { result: 'missing' };
+  }
+  let db: Database | undefined;
+  let check: BackupDatabaseCheck;
+  try {
+    db = new SQL(file);
+    db.pragma(`key = ${sqlKeyValue(password)}`);
+    const row = db
+      .prepare('SELECT MAX(version) AS version FROM loki_schema;')
+      .get<{ version?: number }>();
+    check = { result: 'ok', schemaVersion: row?.version ?? 0 };
+  } catch (e) {
+    check = { result: 'wrong-password' };
+  } finally {
+    db?.close();
+  }
+  // The driver can't open read only, and opening a path that doesn't exist creates an empty
+  // database, which any password opens. So a new empty file in place of the one checked above
+  // means the backup's database went missing in between: remove what was created.
+  const after = fs.statSync(file, { throwIfNoEntry: false });
+  if (!after || after.ino !== before.ino) {
+    if (after?.size === 0) {
+      fs.rmSync(file, { force: true });
+    }
+    return { result: 'missing' };
+  }
+  return check;
 }
 
 let databaseFilePath: string | undefined;
@@ -2300,7 +2380,7 @@ function removeKnownAttachments(allAttachments: Array<string>) {
     for (const message of messages) {
       const externalFiles = getExternalFilesForMessage(message);
       for (const file of externalFiles) {
-        foundFiles.add(file);
+        foundFiles.add(toPortableAttachmentPath(file));
       }
     }
 
@@ -2346,10 +2426,10 @@ function removeKnownAttachments(allAttachments: Array<string>) {
       );
 
       for (const file of externalFilesAvatar) {
-        foundFiles.add(file);
+        foundFiles.add(toPortableAttachmentPath(file));
       }
       for (const file of externalFilesFallbackAvatar) {
-        foundFiles.add(file);
+        foundFiles.add(toPortableAttachmentPath(file));
       }
     }
 
@@ -2366,7 +2446,8 @@ function removeKnownAttachments(allAttachments: Array<string>) {
   );
 
   // Return only attachments that were NOT found in messages/conversations
-  return allAttachments.filter(file => !foundFiles.has(file));
+  // Both sides with `/`: a database restored from another platform has the other separator.
+  return allAttachments.filter(file => !foundFiles.has(toPortableAttachmentPath(file)));
 }
 
 function getMessagesCountByConversation(
@@ -2679,6 +2760,9 @@ export const sqlNode = {
   close,
   removeDB,
   setSQLPassword,
+  getSchemaVersion,
+  exportDatabaseWithPassword,
+  checkBackupDatabase,
   getDBCreationTimestampMs,
 
   getPasswordHash,

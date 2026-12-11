@@ -8,6 +8,7 @@ import {
   app,
   BrowserWindow,
   crashReporter,
+  dialog,
   protocol as electronProtocol,
   ipcMain as ipc,
   ipcMain,
@@ -88,6 +89,20 @@ import {
 } from '../node/database_key';
 import { askAfterDatabaseStartupError } from '../node/database_startup_error';
 import { getAttachmentsPath } from '../shared/attachments/shared_attachments';
+import {
+  BackupError,
+  backupDatabasePath,
+  backupFailedForSpace,
+  installBackup,
+  readBackup,
+  writeBackup,
+  type BackupManifest,
+} from '../node/backup';
+import type {
+  BackupChooseResult,
+  BackupExportResult,
+  BackupRestoreResult,
+} from '../types/backupIpc';
 
 const development = (config as any).environment === 'development';
 const appInstance = config.util.getEnv('NODE_APP_INSTANCE') || 0;
@@ -1228,6 +1243,139 @@ ipc.on('get-database-key-sealed', event => {
   // eslint-disable-next-line no-param-reassign
   event.returnValue = isDatabaseKeySealed(databaseKeyDeps());
 });
+
+async function pickFolder(options: Electron.OpenDialogOptions) {
+  const parent = BrowserWindow.getFocusedWindow();
+  const { canceled, filePaths } = parent
+    ? await dialog.showOpenDialog(parent, options)
+    : await dialog.showOpenDialog(options);
+  return canceled ? undefined : filePaths[0];
+}
+
+// The backup restore may only install the one the user picked and that we checked, and only the
+// files its manifest lists.
+let checkedBackup: { folder: string; manifest: BackupManifest } | undefined;
+
+ipc.handle('backup-export', async (_event, password: unknown): Promise<BackupExportResult> => {
+  // A backup is keyed with the app password, so it needs one, and this one.
+  const hash = sqlNode.getPasswordHash();
+  if (typeof password !== 'string' || !hash || !PasswordUtil.matchesHash(password, hash)) {
+    return { result: 'wrong-password' };
+  }
+  const destination = await pickFolder({
+    properties: ['openDirectory', 'createDirectory'],
+    buttonLabel: tr('backupExportHere'),
+  });
+  if (!destination) {
+    return { result: 'cancelled' };
+  }
+  const userDataPath = getRealPath(app.getPath('userData'));
+  try {
+    const folder = await writeBackup({
+      destination,
+      userDataPath,
+      appVersion: app.getVersion(),
+      schemaVersion: sqlNode.getSchemaVersion(),
+      exportDatabase: file => sqlNode.exportDatabaseWithPassword(file, password),
+    });
+    console.info('Backup exported');
+    return { result: 'saved', folder };
+  } catch (e) {
+    console.error('Backup export failed:', e);
+    return {
+      result: 'failed',
+      message: e instanceof Error ? e.message : String(e),
+      noSpace: await backupFailedForSpace({ error: e, destination, userDataPath }),
+    };
+  }
+});
+
+ipc.handle('backup-choose', async (): Promise<BackupChooseResult> => {
+  checkedBackup = undefined;
+  const folder = await pickFolder({
+    properties: ['openDirectory'],
+    buttonLabel: tr('backupRestoreHere'),
+  });
+  if (!folder) {
+    return { result: 'cancelled' };
+  }
+  try {
+    const manifest = await readBackup({ folder, schemaVersion: sqlNode.getSchemaVersion() });
+    checkedBackup = { folder, manifest };
+    return {
+      result: 'ok',
+      folder,
+      createdAt: manifest.createdAt,
+      appVersion: manifest.appVersion,
+    };
+  } catch (e) {
+    console.warn('Backup check failed:', e);
+    return { result: 'invalid', reason: e instanceof BackupError ? e.reason : 'unreadable' };
+  }
+});
+
+ipc.handle(
+  'backup-restore',
+  async (_event, folder: unknown, password: unknown): Promise<BackupRestoreResult> => {
+    if (!checkedBackup || typeof folder !== 'string' || folder !== checkedBackup.folder) {
+      return { result: 'not-chosen' };
+    }
+    const { manifest } = checkedBackup;
+    // Only from onboarding: never over an account.
+    if (sqlNode.getItemById('number_id')) {
+      return { result: 'has-account' };
+    }
+    if (typeof password !== 'string') {
+      return { result: 'wrong-password' };
+    }
+    const check = sqlNode.checkBackupDatabase(backupDatabasePath(folder), password);
+    if (check.result === 'missing') {
+      // Deleted since the backup was chosen: the folder changed, not the password.
+      return { result: 'incomplete' };
+    }
+    if (check.result === 'wrong-password') {
+      return { result: 'wrong-password' };
+    }
+    // What the database records, not the manifest, which anyone with the folder can edit.
+    if (check.schemaVersion > sqlNode.getSchemaVersion()) {
+      return { result: 'newer-version' };
+    }
+    const userDataPath = getRealPath(app.getPath('userData'));
+    try {
+      sqlNode.close();
+      await installBackup({ folder, manifest, userDataPath });
+      // The backup is keyed with its password: start on the password screen, with no stored key.
+      userConfig.set('dbHasPassword', true);
+      forgetDatabaseKey(databaseKeyDeps());
+      console.info('Backup restored, restarting');
+    } catch (e) {
+      console.error('Backup restore failed:', e);
+      // Nothing was on this device yet: start onboarding again rather than half a backup. Each
+      // step on its own, so one that fails (a file Windows holds open) never stops the restart.
+      const cleanUp: Array<[string, () => void]> = [
+        ['database', () => sqlNode.removeDB(userDataPath)],
+        [
+          'attachments',
+          () => fs.rmSync(getAttachmentsPath(userDataPath), { recursive: true, force: true }),
+        ],
+        ['config', () => userConfig.set('dbHasPassword', false)],
+      ];
+      for (const [what, step] of cleanUp) {
+        try {
+          step();
+        } catch (cleanUpError) {
+          console.error(`Backup restore: could not remove the ${what}:`, cleanUpError);
+        }
+      }
+      app.relaunch();
+      setTimeout(() => app.exit(1), 100);
+      return { result: 'failed', message: e instanceof Error ? e.message : String(e) };
+    }
+    app.relaunch();
+    setTimeout(() => app.exit(0), 100);
+    return { result: 'restarting' };
+  }
+);
 
 ipc.on('set-password', async (event, passPhrase, oldPhrase) => {
   const sendResponse = (response: string | undefined) => {
