@@ -14,12 +14,12 @@ import {
   IpcMainEvent,
   Menu,
   nativeTheme,
+  safeStorage,
   screen,
   shell,
   systemPreferences,
 } from 'electron';
 
-import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path, { join } from 'path';
@@ -77,6 +77,16 @@ import { config } from '../node/config';
 //   userData directory.
 import { userConfig } from '../node/config/user_config';
 import * as PasswordUtil from '../util/passwordUtils';
+import {
+  createDatabaseKey,
+  DatabaseKeyUnavailableError,
+  forgetDatabaseKey,
+  getDatabaseKey,
+  peekDatabaseKey,
+  type DatabaseKeyDeps,
+} from '../node/database_key';
+import { askAfterDatabaseStartupError } from '../node/database_startup_error';
+import { getAttachmentsPath } from '../shared/attachments/shared_attachments';
 
 const development = (config as any).environment === 'development';
 const appInstance = config.util.getEnv('NODE_APP_INSTANCE') || 0;
@@ -798,35 +808,99 @@ app.on('ready', async () => {
     console.log(`crowdin locale is ${loadedLocale.crowdinLocale}`);
   }
 
-  const key = getDefaultSQLKey();
-  // Try to show the main window with the default key
-  // If that fails then show the password window
+  // With an app password the password is the key, so the password window opens the database.
   const dbHasPassword = userConfig.get('dbHasPassword');
   if (dbHasPassword) {
+    if (await openDatabaseWithLeftoverKey()) {
+      await showMainWindow();
+      return;
+    }
     console.log('showing password window');
     await showPasswordWindow();
   } else {
     console.log('showing main window');
-    await showMainWindow(key);
+    await openDatabaseWithStoredKey();
   }
 });
 
-function getDefaultSQLKey() {
-  let key = userConfig.get('key');
-  if (!key) {
-    console.log('key/initialize: Generating new encryption key, since we did not find it on disk');
-    // https://www.zetetic.net/sqlcipher/sqlcipher-api/#key
-    key = crypto.randomBytes(32).toString('hex');
-    userConfig.set('key', key);
-  }
+function databaseKeyDeps(): DatabaseKeyDeps {
+  return { config: userConfig, sealer: safeStorage, platform: process.platform };
+}
 
-  return key as string;
+/**
+ * With an app password no key is kept, so one that is still there was left by a stop in the middle
+ * of `set-password`: removing the password stores a key before the rekey, and setting one records
+ * the password before the rekey. If that key opens the database, the rekey never happened, so the
+ * database has no password and the config is put back to match.
+ */
+async function openDatabaseWithLeftoverKey() {
+  const key = peekDatabaseKey(databaseKeyDeps());
+  if (!key || !sqlNode.databaseExists(getRealPath(app.getPath('userData')))) {
+    return false;
+  }
+  try {
+    await openDatabase(key);
+  } catch (e) {
+    // The usual case: the password opens it, and logging in forgets this key.
+    return false;
+  }
+  console.warn('The stored key opens the database: the app password was not set or removed fully');
+  sqlNode.removePasswordHash();
+  userConfig.set('dbHasPassword', false);
+  return true;
+}
+
+/**
+ * Opens the database with its stored key and shows the main window, or, if the key can't be had or
+ * doesn't open the database, asks the user what to do until something works or they leave.
+ */
+async function openDatabaseWithStoredKey() {
+  const userDataPath = getRealPath(app.getPath('userData'));
+  for (;;) {
+    const databaseExists = sqlNode.databaseExists(userDataPath);
+    try {
+      const key = getDatabaseKey(databaseKeyDeps(), { databaseExists });
+      // eslint-disable-next-line no-await-in-loop
+      await openDatabase(key);
+      break;
+    } catch (error) {
+      // eslint-disable-next-line no-await-in-loop
+      const choice = await askAfterDatabaseStartupError({
+        error,
+        canRetry: error instanceof DatabaseKeyUnavailableError,
+        // A database keyed by a password the config doesn't know about: a stop in the middle of
+        // setting the password, or of restoring a backup made with one.
+        canEnterPassword: databaseExists && !(error instanceof DatabaseKeyUnavailableError),
+      });
+      if (choice === 'retry') {
+        continue;
+      }
+      if (choice === 'password') {
+        // eslint-disable-next-line no-await-in-loop
+        await showPasswordWindow();
+        return;
+      }
+      if (choice === 'clear') {
+        // eslint-disable-next-line no-await-in-loop
+        await removeDB();
+        app.relaunch();
+      }
+      app.exit(choice === 'clear' ? 0 : 1);
+      return;
+    }
+  }
+  await showMainWindow();
 }
 
 async function removeDB() {
-  // this don't remove attachments and stuff like that...
   const userDir = getRealPath(app.getPath('userData'));
   sqlNode.removeDB(userDir);
+  try {
+    // Encrypted with a key kept in the database, so unreadable once it's gone.
+    fs.rmSync(getAttachmentsPath(userDir), { recursive: true, force: true });
+  } catch (e) {
+    console.error('Remove DB: Failed to remove attachments.', e);
+  }
 
   try {
     console.error('Remove DB: removing.', userDir);
@@ -850,14 +924,16 @@ async function removeDB() {
   }
 }
 
-async function showMainWindow(sqlKey: string, passwordAttempt = false) {
+async function openDatabase(sqlKey: string) {
+  await sqlNode.initializeSql({
+    configDir: getRealPath(app.getPath('userData')),
+    key: sqlKey,
+  });
+}
+
+async function showMainWindow() {
   const userDataPath = getRealPath(app.getPath('userData'));
 
-  await sqlNode.initializeSql({
-    configDir: userDataPath,
-    key: sqlKey,
-    passwordAttempt,
-  });
   appStartInitialSpellcheckSetting = await getSpellCheckSetting();
   sqlChannels.initializeSqlChannel();
 
@@ -1033,16 +1109,22 @@ ipc.on('close-about', () => {
 // Password screen related IPC calls
 ipc.on('password-window-login', async (event, passPhrase) => {
   try {
-    const passwordAttempt = true;
-    // Note: we don't call `password-window-login-response` on success as the ipc listener is linked to a dead object
-    await showMainWindow(passPhrase, passwordAttempt);
+    await openDatabase(passPhrase);
   } catch (e) {
     try {
       event.sender.send('password-window-login-response', tr('passwordIncorrect'));
     } catch (e2) {
       console.warn(`password-window-login-response failed`, e2);
     }
+    return;
   }
+  // The password opened it, so any key still stored is left over from before it was set.
+  forgetDatabaseKey(databaseKeyDeps());
+  if (!userConfig.get('dbHasPassword')) {
+    userConfig.set('dbHasPassword', true);
+  }
+  // Note: we don't call `password-window-login-response` on success as the ipc listener is linked to a dead object
+  await showMainWindow();
 });
 
 ipc.on('password-recovery-phrase', async (event, passPhrase) => {
@@ -1157,17 +1239,30 @@ ipc.on('set-password', async (event, passPhrase, oldPhrase) => {
     }
 
     if (isEmpty(passPhrase)) {
-      const defaultKey = getDefaultSQLKey();
-      sqlNode.setSQLPassword(defaultKey);
+      // A new key rather than one left over from before the password: that one may still open a
+      // copy of the database taken back then.
+      const newKey = createDatabaseKey(databaseKeyDeps());
+      sqlNode.setSQLPassword(newKey);
       sqlNode.removePasswordHash();
       userConfig.set('dbHasPassword', false);
       sendResponse(undefined);
     } else {
-      sqlNode.setSQLPassword(passPhrase);
+      // Recorded before the rekey, so a stop in between leaves a config that asks for the password
+      // and a key that still opens the database, which startup tries first.
+      const hadPassword = userConfig.get('dbHasPassword') === true;
+      userConfig.set('dbHasPassword', true);
+      try {
+        sqlNode.setSQLPassword(passPhrase);
+      } catch (e) {
+        if (!hadPassword) {
+          userConfig.set('dbHasPassword', false);
+        }
+        throw e;
+      }
       const newHash = PasswordUtil.generateHash(passPhrase);
       sqlNode.savePasswordHash(newHash);
       const updatedHash = sqlNode.getPasswordHash();
-      userConfig.set('dbHasPassword', true);
+      forgetDatabaseKey(databaseKeyDeps());
       sendResponse(updatedHash);
     }
   } catch (e) {
