@@ -82,6 +82,7 @@ import {
   DatabaseKeyUnavailableError,
   forgetDatabaseKey,
   getDatabaseKey,
+  isDatabaseKeySealed,
   peekDatabaseKey,
   type DatabaseKeyDeps,
 } from '../node/database_key';
@@ -1221,6 +1222,11 @@ ipc.on('set-opengroup-pruning', (event, newValue) => {
   } catch (e) {
     event.sender.send('set-opengroup-pruning-response', e);
   }
+});
+
+ipc.on('get-database-key-sealed', event => {
+  // eslint-disable-next-line no-param-reassign
+  event.returnValue = isDatabaseKeySealed(databaseKeyDeps());
 });
 
 ipc.on('set-password', async (event, passPhrase, oldPhrase) => {

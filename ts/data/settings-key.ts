@@ -66,6 +66,12 @@ export const SettingsKey = {
   lightboxVideoVolume: 'lightboxVideoVolume',
   showRecoveryPhrasePrompt: 'showRecoveryPhrasePrompt',
   dismissedRecoveryPhrasePrompt: 'dismissedRecoveryPhrasePrompt',
+  /** Set once the Recovery Password page has been opened, from anywhere. */
+  viewedRecoveryPassword: 'viewedRecoveryPassword',
+  /** How many times the app password page of the Secure your account banner was snoozed. */
+  appPasswordPromptSnoozeCount: 'appPasswordPromptSnoozeCount',
+  /** Until when (ms) the app password page of the Secure your account banner is snoozed. */
+  appPasswordPromptSnoozedUntil: 'appPasswordPromptSnoozedUntil',
   hideMessageRequests: 'hideMessageRequests',
   identityKey: 'identityKey',
   blocked: 'blocked',

@@ -227,3 +227,9 @@ export function createDatabaseKey(deps: DatabaseKeyDeps) {
   forgetDatabaseKey(deps);
   return mintKey(deps);
 }
+
+/** Whether the stored key is sealed by the OS keychain, rather than kept in clear. */
+export function isDatabaseKeySealed({ config }: Pick<DatabaseKeyDeps, 'config'>) {
+  const sealed = config.get(SEALED_KEY);
+  return typeof sealed === 'string' && sealed.length > 0 && config.get(PLAIN_KEY) === undefined;
+}

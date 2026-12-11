@@ -13,6 +13,7 @@ const SettingsBoolsKeyTrackedInRedux = [
   SettingsKey.audioAutoplay,
   SettingsKey.showRecoveryPhrasePrompt,
   SettingsKey.dismissedRecoveryPhrasePrompt,
+  SettingsKey.viewedRecoveryPassword,
   SettingsKey.hideMessageRequests,
   SettingsKey.hasGiphyIntegrationEnabled,
 ] as const;
@@ -33,6 +34,7 @@ export function getSettingsInitialState() {
       audioAutoplay: false,
       showRecoveryPhrasePrompt: false,
       dismissedRecoveryPhrasePrompt: false,
+      viewedRecoveryPassword: false,
       hideMessageRequests: false,
       hasGiphyIntegrationEnabled: false,
     },
@@ -69,6 +71,7 @@ const settingsSlice = createSlice({
         audioAutoplay: boolean;
         showRecoveryPhrasePrompt: boolean;
         dismissedRecoveryPhrasePrompt: boolean;
+        viewedRecoveryPassword: boolean;
         hideMessageRequests: boolean;
         hasGiphyIntegrationEnabled: boolean;
       }>
@@ -83,6 +86,7 @@ const settingsSlice = createSlice({
         audioAutoplay,
         showRecoveryPhrasePrompt,
         dismissedRecoveryPhrasePrompt,
+        viewedRecoveryPassword,
         hideMessageRequests,
         hasGiphyIntegrationEnabled,
       } = payload;
@@ -96,6 +100,7 @@ const settingsSlice = createSlice({
       state.settingsBools.audioAutoplay = audioAutoplay;
       state.settingsBools.showRecoveryPhrasePrompt = showRecoveryPhrasePrompt;
       state.settingsBools.dismissedRecoveryPhrasePrompt = dismissedRecoveryPhrasePrompt;
+      state.settingsBools.viewedRecoveryPassword = viewedRecoveryPassword;
       state.settingsBools.hideMessageRequests = hideMessageRequests;
       state.settingsBools.hasGiphyIntegrationEnabled = hasGiphyIntegrationEnabled;
 

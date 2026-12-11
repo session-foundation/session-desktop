@@ -1,5 +1,7 @@
 import styled from 'styled-components';
 import { useState } from 'react';
+import useMount from 'react-use/lib/useMount';
+import { SettingsKey } from '../../../../data/settings-key';
 import { getAppDispatch } from '../../../../state/dispatch';
 
 import {
@@ -65,6 +67,11 @@ export function RecoveryPasswordSettingsPage(modalState: UserSettingsModalState)
   }
   const hexEncodedSeed = mnDecode(recoveryPhrase, 'english');
   const [isQRVisible, setIsQRVisible] = useState(false);
+
+  useMount(() => {
+    // Opening this page, from anywhere, ticks the recovery password off the Secure your account banner.
+    void window.setSettingValue(SettingsKey.viewedRecoveryPassword, true);
+  });
 
   const { dataURL, iconSize, iconColor, backgroundColor, loading } = useIconToImageURL(qrLogoProps);
 
