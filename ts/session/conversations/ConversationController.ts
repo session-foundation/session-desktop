@@ -30,6 +30,7 @@ import {
 import { OpenGroupUtils } from '../apis/open_group_api/utils';
 import { getSwarmPollingInstance } from '../apis/snode_api';
 import { DeleteAllFromGroupMsgNodeSubRequest } from '../apis/snode_api/SnodeRequestTypes';
+import { ConfigRecovery } from '../apis/snode_api/configRecovery';
 import { GroupUpdateMemberLeftMessage } from '../messages/outgoing/controlMessage/group_v2/to_group/GroupUpdateMemberLeftMessage';
 import { GroupUpdateMemberLeftNotificationMessage } from '../messages/outgoing/controlMessage/group_v2/to_group/GroupUpdateMemberLeftNotificationMessage';
 import { MessageSender } from '../sending';
@@ -307,6 +308,8 @@ class ConvoController {
     }
     // we don't need to keep polling anymore.
     getSwarmPollingInstance().removePubkey(groupPk, 'deleteGroup');
+    // nothing polls it from here on, so nothing else would ever clear what recovery kept for it
+    await ConfigRecovery.forgetGroup(groupPk);
 
     const groupInUserGroup = await UserGroupsWrapperActions.getGroup(groupPk);
 

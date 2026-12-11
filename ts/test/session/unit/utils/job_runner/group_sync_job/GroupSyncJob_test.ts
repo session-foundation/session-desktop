@@ -6,6 +6,10 @@ import Sinon from 'sinon';
 import { getSodiumNode } from '../../../../../../node/sodiumNode';
 import { NotEmptyArrayOfBatchResults } from '../../../../../../session/apis/snode_api/BatchResultEntry';
 import { SnodeNamespaces } from '../../../../../../session/apis/snode_api/namespaces';
+import {
+  StoreGroupKeysSubRequest,
+  StoreGroupMembersSubRequest,
+} from '../../../../../../session/apis/snode_api/SnodeRequestTypes';
 import { ConvoHub } from '../../../../../../session/conversations';
 import { LibSodiumWrappers } from '../../../../../../session/crypto';
 import { MessageSender } from '../../../../../../session/sending';
@@ -518,5 +522,60 @@ describe('GroupSyncJob pushChangesToGroupSwarmIfNeeded', () => {
     ]);
 
     expect(result).to.be.eq(RunJobResult.Success);
+  });
+
+  it('an invite with history stores the members config before the supplemental, and confirms it with its own hash', async () => {
+    stubWindowFeatureFlags();
+    const group = validUserGroup03WithSecKey(groupPk);
+    TestUtils.stubUserGroupWrapper('getGroup', group);
+    // An invite changes only the members config.
+    const member = validMembers(sodium, 1);
+    pendingChangesForGroupStub.resolves({ messages: [member], allOldHashes: new Set() });
+    const supplementalKeysSubRequest = new StoreGroupKeysSubRequest({
+      encryptedData: sodium.randombytes_buf(10),
+      groupPk,
+      secretKey: group.secretKey,
+      ttlMs: 1000,
+      getNow: NetworkTime.now,
+    });
+    // Each store answers with a hash that names what was stored, wherever it sits in the sequence.
+    sendStub.callsFake(
+      async ({ sortedSubRequests }: any) =>
+        sortedSubRequests.map((request: unknown) => {
+          if (request === supplementalKeysSubRequest) {
+            return { code: 200, body: { hash: 'hashsupplemental' } };
+          }
+          if (request instanceof StoreGroupMembersSubRequest) {
+            return { code: 200, body: { hash: 'hashmember' } };
+          }
+          return { code: 200, body: {} };
+        }) as any
+    );
+    const metaConfirmPushed = Sinon.stub(MetaGroupWrapperActions, 'metaConfirmPushed').resolves();
+
+    const result = await GroupSync.pushChangesToGroupSwarmIfNeeded({
+      groupPk,
+      supplementalKeysSubRequest,
+      extraStoreRequests: [],
+      allow401s: false,
+    });
+
+    expect(result, 'PREMISE: the push succeeded').to.be.eq(RunJobResult.Success);
+    const sent = sendStub.firstCall.args[0].sortedSubRequests as Array<unknown>;
+    const membersAt = sent.findIndex(r => r instanceof StoreGroupMembersSubRequest);
+    expect(membersAt, 'PREMISE: the members config is stored').to.be.gte(0);
+    expect(
+      membersAt,
+      'another admin device that loads the supplemental already finds the member it was made for'
+    ).to.be.lessThan(sent.indexOf(supplementalKeysSubRequest));
+    // The hash confirmed is the one libSession later names as obsolete, and the next push deletes
+    // it from the swarm.
+    expect(
+      metaConfirmPushed.firstCall.args,
+      'the members config is confirmed with the hash of its own store, not the supplemental'
+    ).to.be.deep.eq([
+      groupPk,
+      { groupInfo: null, groupMember: { seqno: 321, hashes: ['hashmember'] } },
+    ]);
   });
 });
