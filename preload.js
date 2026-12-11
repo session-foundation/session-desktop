@@ -1,5 +1,5 @@
 // eslint:disable: no-require-imports no-var-requires
-const { clipboard, ipcRenderer: ipc, webFrame } = require('electron/main');
+const { ipcRenderer: ipc, webFrame } = require('electron/main');
 const { Storage } = require('./ts/util/storage');
 
 const { isTestNet, isTestIntegration } = require('./ts/shared/env_vars');
@@ -277,7 +277,9 @@ setInterval(() => {
   window.nodeSetImmediate(() => {});
 }, 1000);
 
-window.clipboard = clipboard;
+window.clipboard = {
+  writeText: text => ipc.invoke('clipboard-write-text', text),
+};
 
 window.getSeedNodeList = () => {
   const localDevNet = getDataFeatureFlag('useLocalDevNet');

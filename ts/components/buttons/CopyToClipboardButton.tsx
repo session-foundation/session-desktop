@@ -1,6 +1,5 @@
 import { isEmpty } from 'lodash';
 import { useState } from 'react';
-import { clipboard } from 'electron';
 import useTimeoutFn from 'react-use/lib/useTimeoutFn';
 
 import { ToastUtils } from '../../session/utils';
@@ -34,14 +33,14 @@ export const CopyToClipboardButton = (props: CopyToClipboardButtonProps) => {
     copied ? 5 * DURATION.SECONDS : 0
   );
 
-  const onClick = () => {
+  const copy = async () => {
     try {
       const toCopy = copyContent || text;
       if (!toCopy) {
         throw Error('Nothing to copy!');
       }
 
-      clipboard.writeText(toCopy);
+      await window.clipboard.writeText(toCopy);
       ToastUtils.pushCopiedToClipBoard();
 
       setCopied(true);
@@ -57,7 +56,7 @@ export const CopyToClipboardButton = (props: CopyToClipboardButtonProps) => {
     <ModalBottomButtonWithBorder
       aria-label={'copy to clipboard button'}
       text={text && !isEmpty(text) ? text : copied ? tr('copied') : tr('copy')}
-      onClick={onClick}
+      onClick={() => void copy()}
       buttonColor={buttonColor}
       dataTestId={dataTestId}
       disabled={disabled}
@@ -77,12 +76,16 @@ export const CopyToClipboardIcon = (
 ) => {
   const { copyContent, onCopyComplete } = props;
 
-  const onClick = () => {
-    clipboard.writeText(copyContent);
-    ToastUtils.pushCopiedToClipBoard();
+  const copy = async () => {
+    try {
+      await window.clipboard.writeText(copyContent);
+      ToastUtils.pushCopiedToClipBoard();
 
-    if (onCopyComplete) {
-      onCopyComplete(copyContent);
+      if (onCopyComplete) {
+        onCopyComplete(copyContent);
+      }
+    } catch (err) {
+      window.log.error('CopyToClipboardIcon:', err);
     }
   };
 
@@ -93,7 +96,7 @@ export const CopyToClipboardIcon = (
       margin="0"
       {...props}
       unicode={LUCIDE_ICONS_UNICODE.COPY}
-      onClick={onClick}
+      onClick={() => void copy()}
       focusVisibleEffect={focusVisibleOutlineStr('2px')}
     />
   );

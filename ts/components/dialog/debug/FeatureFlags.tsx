@@ -1,6 +1,5 @@
 import { isBoolean, isNil } from 'lodash';
 import { Dispatch, useCallback, useEffect, useMemo, useState } from 'react';
-import { clipboard } from 'electron';
 import useAsync from 'react-use/lib/useAsync';
 import { ProConfig } from 'libsession_util_nodejs';
 import { getAppDispatch } from '../../../state/dispatch';
@@ -563,7 +562,7 @@ export function DebugFeatureFlags({ forceUpdate }: { forceUpdate: () => void }) 
 export function FeatureFlagDumper({ forceUpdate }: { forceUpdate: () => void }) {
   const [value, setValue] = useState<string>('');
 
-  const handleCopyOnClick = () => {
+  const handleCopyOnClick = async () => {
     const json = JSON.stringify(
       {
         sessionBooleanFeatureFlags: window.sessionBooleanFeatureFlags,
@@ -572,7 +571,7 @@ export function FeatureFlagDumper({ forceUpdate }: { forceUpdate: () => void }) 
       undefined,
       2
     );
-    clipboard.writeText(json);
+    await window.clipboard.writeText(json);
     ToastUtils.pushToastSuccess('flag-dumper-toast-copy', 'Copied to clipboard');
   };
 

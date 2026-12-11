@@ -5,11 +5,15 @@ import { ToastUtils } from '../session/utils';
 
 import { updateConfirmModal } from '../state/ducks/modalDialog';
 
-export function copyBodyToClipboard(body?: string | null) {
-  if (body) {
-    window.clipboard.writeText(body);
-
+export async function copyBodyToClipboard(body?: string | null) {
+  if (!body) {
+    return;
+  }
+  try {
+    await window.clipboard.writeText(body);
     ToastUtils.pushCopiedToClipBoard();
+  } catch (e) {
+    window.log.error('copyBodyToClipboard failed:', e);
   }
 }
 

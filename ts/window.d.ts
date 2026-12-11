@@ -20,7 +20,7 @@ declare global {
     Events: any;
     Whisper: { events: EventEmitter };
     clearLocalData: () => Promise<void>;
-    clipboard: any;
+    clipboard: { writeText: (text: string) => Promise<void> };
     getSettingValue: (id: string, comparisonValue?: any) => any;
     setSettingValue: (id: string, value: any) => Promise<void>;
     log: any;
