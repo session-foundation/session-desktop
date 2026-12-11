@@ -4,10 +4,6 @@ inputs:
   cache_suffix:
     description: 'Platform/build identifier for cache isolation (e.g., linux_x64, mac-arm64)'
     required: true
-  working_directory:
-    description: 'Directory to install node_modules from, if not the checkout itself'
-    required: false
-    default: '.'
 
 runs:
   using: 'composite'
@@ -66,7 +62,6 @@ runs:
     - name: Install Desktop node_modules
       shell: bash
       if: runner.os == 'Windows'
-      working-directory: ${{ inputs.working_directory }}
       # Note: this only works on windows with electron-builder@26.7.0
       run: pnpm install --shamefully-hoist --node-linker=hoisted --public-hoist-pattern "*"
       env:
