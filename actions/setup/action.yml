@@ -9,8 +9,10 @@ runs:
   using: 'composite'
   steps:
     - name: Setup ccache
-      uses: hendrikmuhs/ccache-action@5ebbd400eff9e74630f759d94ddd7b6c26299639 # v1.2
+      uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
       with:
+        # brew builds ccache's dependencies from source on macos-15-intel, which takes over 10 minutes
+        install: ${{ runner.os == 'macOS' && 'binary' || 'detect' }}
         key: ${{ runner.os }}-ccache-${{ inputs.cache_suffix }}-${{ github.head_ref || github.ref_name }}
         # if the exact key is not found, fallback to one matching our cache_suffix
         restore-keys: ${{ runner.os }}-ccache-${{ inputs.cache_suffix }}-
