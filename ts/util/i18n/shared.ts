@@ -57,10 +57,25 @@ export function getCrowdinLocale(): CrowdinLocale {
 }
 
 /**
+ * The system's own tag for the language in use, or the locale in use when the system speaks another one.
+ *
+ * `LANGUAGE` can carry a region the catalogue does not (`en_AU`), which is worth keeping for dates
+ * and numbers. It is only more precise than our locale while it names the same language: once a
+ * language was picked in the settings, the two can differ and ours is the one to follow.
+ */
+function getLocaleForBrowser() {
+  const locale = getCrowdinLocale();
+  const systemLocale = keepFullLocalePart(process.env.LANGUAGE || '');
+  const languageOf = (tag: string) => tag.split(/[-_]/)[0]?.toLowerCase();
+
+  return systemLocale && languageOf(systemLocale) === languageOf(locale) ? systemLocale : locale;
+}
+
+/**
  * Returns the closest supported locale by the browser.
  */
 function getInitialBrowserLocale() {
-  const parsedLocale = keepFullLocalePart(process.env.LANGUAGE || getCrowdinLocale() || 'en');
+  const parsedLocale = getLocaleForBrowser() || 'en';
 
   // supportedLocalesOf will throw if the locales has a '_' instead of a '-' in it.
   const userLocaleDashed = parsedLocale.replaceAll('_', '-');
@@ -110,7 +125,29 @@ export function setInitialLocale(crowdinLocaleArg: CrowdinLocale) {
   if (crowdinLocale && !isUnitTest()) {
     i18nLog('setInitialLocale: crowdinLocale is already init');
   }
+  if (crowdinLocale !== crowdinLocaleArg) {
+    // the browser locale is derived from this one
+    browserLocale = undefined;
+    mappedBrowserLocaleDisplayed = false;
+  }
   crowdinLocale = crowdinLocaleArg;
+}
+
+const localeChangeListeners = new Set<() => void>();
+
+/**
+ * Calls back each time the locale in use is replaced by another one, i.e. not on the first setup.
+ * Returns the function to call to stop listening.
+ */
+export function onCrowdinLocaleChange(listener: () => void) {
+  localeChangeListeners.add(listener);
+  return () => {
+    localeChangeListeners.delete(listener);
+  };
+}
+
+export function notifyCrowdinLocaleChanged() {
+  localeChangeListeners.forEach(listener => listener());
 }
 
 export function isSessionLocaleSet() {

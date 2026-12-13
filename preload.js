@@ -123,6 +123,12 @@ window.getStartInTray = async () => {
   });
 };
 
+// The language picked in the settings, or null when the app follows the system
+window.getLanguageSetting = () => ipc.sendSync('get-language-setting');
+
+// Saves it and switches the main process to it. Answers with the locale now in use.
+window.setLanguageSetting = language => ipc.sendSync('set-language-setting', language);
+
 window.getOpengroupPruning = async () => {
   return new Promise(resolve => {
     ipc.once('get-opengroup-pruning-response', (_event, value) => {

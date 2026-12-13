@@ -1,6 +1,7 @@
 import 'react';
 import type { ReleaseChannels } from './updater/types';
 import { ThemeStateType } from './themes/constants/colors';
+import type { CrowdinLocale } from './localization';
 
 /**
  * WARNING: if you change something here, you will most likely break some integration tests.
@@ -103,7 +104,7 @@ declare module 'react' {
   type SettingsRadio =
     | `set-notifications-${'message' | 'name' | 'count'}`
     | `send-with-${'enterForSend' | 'enterForNewLine'}`;
-  type SettingsChevron = 'blocked-contacts' | 'update-access';
+  type SettingsChevron = 'blocked-contacts' | 'update-access' | 'language';
 
   type SettingsInlineButtons =
     | 'set-password'
@@ -328,6 +329,8 @@ declare module 'react' {
     | `${SettingsMenuItems}-settings-menu-item`
     | `${Inputs}-input`
     | `${ThemeStateType}-themes-settings-menu-item`
+    | `${CrowdinLocale | 'system'}-language-settings-menu-item`
+    | 'language-search-input'
 
     // Pro settings
     | `${ProFeatureItems}-pro-settings-menu-item`

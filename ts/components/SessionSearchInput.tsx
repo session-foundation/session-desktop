@@ -7,6 +7,7 @@ import { getAppDispatch } from '../state/dispatch';
 import { searchActions, type DoSearchActionType, type SearchType } from '../state/ducks/search';
 import { getConversationsCount } from '../state/selectors/conversations';
 import { useConversationListCollapsed, useLeftOverlayModeType } from '../state/selectors/section';
+import { getQuery, useIsSearchingForType } from '../state/selectors/search';
 import { sectionActions } from '../state/ducks/section';
 import { tr } from '../localization/localeTools';
 import { SessionLucideIconButton } from './icon/SessionIconButton';
@@ -65,7 +66,13 @@ function updateSearch(dispatch: Dispatch<any>, searchOpts: DoSearchActionType) {
 }
 
 export const SessionSearchInput = ({ searchType }: { searchType: SearchType }) => {
-  const [currentSearchTerm, setCurrentSearchTerm] = useState('');
+  const queryInState = useSelector(getQuery);
+  const isSearchingForThisType = useIsSearchingForType(searchType);
+  // The search outlives this input (the UI is drawn again when the language changes), so it starts
+  // with the term the displayed results are for rather than empty.
+  const [currentSearchTerm, setCurrentSearchTerm] = useState(() =>
+    isSearchingForThisType ? queryInState : ''
+  );
   const dispatch = getAppDispatch();
   const isGroupCreationSearch = useLeftOverlayModeType() === 'closed-group';
   const convoCount = useSelector(getConversationsCount);

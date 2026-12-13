@@ -37,6 +37,7 @@ import { useModerators } from './sogsRoomInfo';
 import type { SessionSuggestionDataItem } from '../../components/conversation/composition/types';
 import { useIsPublic, useWeAreAdmin } from '../../hooks/useParamSelector';
 import { tr } from '../../localization/localeTools';
+import { getLocale } from './locale';
 import type { QuoteProps } from '../../components/conversation/message/message-content/quote/Quote';
 import { PopoverTriggerPosition } from '../../components/SessionTooltip';
 
@@ -436,6 +437,8 @@ const getSortedContacts = createSelector(
 
 export const getSortedContactsWithBreaks = createSelector(
   getSortedContacts,
+  // an input as the name of the note to self is localized here
+  getLocale,
   (contacts: Array<DirectContactsByNameType>): Array<DirectContactsByNameType | string> => {
     // add a break wherever needed
     const unknownSection = 'unknown';

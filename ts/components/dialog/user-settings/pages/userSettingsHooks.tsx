@@ -17,6 +17,8 @@ export function useUserSettingsTitle(page: UserSettingsModalState | undefined) {
   switch (userSettingsPage) {
     case 'appearance':
       return tr('sessionAppearance');
+    case 'language':
+      return tr('appearanceLanguage');
     case 'notifications':
       return tr('sessionNotifications');
     case 'clear-data':
@@ -69,6 +71,7 @@ export function useUserSettingsCloseAction(props: UserSettingsModalState) {
     case 'default':
     case 'notifications':
     case 'appearance':
+    case 'language':
     case 'conversations':
     case 'privacy':
     case 'message-requests':
@@ -114,6 +117,9 @@ export function useUserSettingsBackAction(modalState: UserSettingsModalState) {
   switch (userSettingsPage) {
     case 'blocked-contacts':
       settingsPageToDisplayOnBack = 'conversations';
+      break;
+    case 'language':
+      settingsPageToDisplayOnBack = 'appearance';
       break;
     case 'password':
     case 'export-backup':
