@@ -95,6 +95,7 @@ declare module 'react' {
     | 'spell-check'
     | 'conversation-trimming'
     | 'auto-update'
+    | 'start-minimized'
     | 'auto-dark-mode'
     | 'hide-menu-bar'
     | 'pro-badge-visible'

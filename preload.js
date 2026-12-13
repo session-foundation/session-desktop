@@ -123,6 +123,10 @@ window.getStartInTray = async () => {
   });
 };
 
+// Whether the main window stays hidden when the app starts. Only applies while the tray icon is kept.
+window.getStartMinimized = () => ipc.sendSync('get-start-minimized');
+window.setStartMinimized = startMinimized => ipc.sendSync('set-start-minimized', startMinimized);
+
 window.getOpengroupPruning = async () => {
   return new Promise(resolve => {
     ipc.once('get-opengroup-pruning-response', (_event, value) => {

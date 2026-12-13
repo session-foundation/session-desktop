@@ -120,6 +120,7 @@ import { installFileHandler, installWebHandler } from '../node/protocol_filter';
 import { sqlNode } from '../node/sql';
 import * as sqlChannels from '../node/sql_channel';
 import { createTrayIcon } from '../node/tray_icon';
+import { hasStartInTrayFlag, hasUseTrayIconFlag } from '../node/start_in_tray';
 import { windowMarkShouldQuit, windowShouldQuit } from '../node/window_state';
 import { SettingsKey } from '../data/settings-key';
 
@@ -315,11 +316,28 @@ function isVisible(window: { x: number; y: number; width: number }, bounds: any)
 }
 
 function getStartInTray() {
-  const startInTray =
-    process.argv.some(arg => arg === '--start-in-tray') || userConfig.get('startInTray');
-  const usingTrayIcon = startInTray || process.argv.some(arg => arg === '--use-tray-icon');
+  const startInTray = hasStartInTrayFlag(process.argv) || userConfig.get('startInTray');
+  const usingTrayIcon = startInTray || hasUseTrayIconFlag(process.argv);
   return { usingTrayIcon, startInTray };
 }
+
+/**
+ * The "Start Minimized" setting. It only counts while the tray icon is kept, as the icon is the way
+ * to get the window back.
+ */
+function isStartMinimizedEnabled() {
+  return Boolean(userConfig.get('startInTray')) && userConfig.get('startMinimized') === true;
+}
+
+/**
+ * True until the first main window is created, when the app was started with `--start-in-tray` or
+ * with the "Start Minimized" setting: that window stays hidden, with the tray icon as the way to
+ * show it.
+ *
+ * Only the first one, and not after the password window: a window created later (from the dock on
+ * macOS, or once the password was typed) is one somebody is waiting for.
+ */
+let startHiddenInTray = hasStartInTrayFlag(process.argv) || isStartMinimizedEnabled();
 
 async function createWindow() {
   const { minWidth, minHeight, width, height } = getWindowSize();
@@ -343,8 +361,11 @@ async function createWindow() {
     picked.y = Math.floor(Math.random() * screenHeight);
   }
 
+  const show = !startHiddenInTray;
+  startHiddenInTray = false;
+
   const windowOptions = {
-    show: true,
+    show,
     minWidth,
     minHeight,
     fullscreen: false as boolean | undefined,
@@ -671,6 +692,9 @@ function openSupportPage() {
 let passwordWindow: BrowserWindow | null = null;
 
 async function showPasswordWindow() {
+  // whoever types the password is in front of the screen, so the main window is shown after it
+  startHiddenInTray = false;
+
   if (passwordWindow) {
     passwordWindow.show();
     return;
@@ -1182,6 +1206,17 @@ ipc.on('start-in-tray-on-start', (event, newValue) => {
   } catch (e) {
     event.sender.send('start-in-tray-on-start-response', e);
   }
+});
+
+ipc.on('get-start-minimized', event => {
+  // eslint-disable-next-line no-param-reassign
+  event.returnValue = userConfig.get('startMinimized') === true;
+});
+
+ipc.on('set-start-minimized', (event, newValue) => {
+  userConfig.set('startMinimized', newValue === true);
+  // eslint-disable-next-line no-param-reassign
+  event.returnValue = null;
 });
 
 ipc.on('get-start-in-tray', event => {

@@ -83,6 +83,8 @@ declare global {
     }) => Promise<void>;
     setStartInTray: (val: boolean) => Promise<void>;
     getStartInTray: () => Promise<boolean>;
+    getStartMinimized: () => boolean;
+    setStartMinimized: (val: boolean) => void;
     getOpengroupPruning: () => Promise<boolean>;
     setOpengroupPruning: (val: boolean) => Promise<void>;
     closeAbout: () => void;
