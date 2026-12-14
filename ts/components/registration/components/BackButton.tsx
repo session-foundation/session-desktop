@@ -121,6 +121,10 @@ const BackButton = ({
           dispatch(setOnboardingStep(Onboarding.Start));
         }
 
+        if (step === Onboarding.RestoreBackup) {
+          dispatch(setOnboardingStep(Onboarding.Start));
+        }
+
         if (step === Onboarding.RestoreAccount) {
           if (restorationStep === AccountRestoration.RecoveryPassword) {
             dispatch(setOnboardingStep(Onboarding.Start));
