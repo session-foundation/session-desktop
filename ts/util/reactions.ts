@@ -31,6 +31,16 @@ function hitRateLimit(): boolean {
 }
 
 /**
+ * The emoji of a reaction is used as a key of the `reacts` object of a message.
+ * A string that resolves to an inherited property of that object (`__proto__`, `constructor`,
+ * `toString`...) is never an emoji, and using it as a key would read or write that inherited
+ * property instead of a reaction.
+ */
+function canBeUsedAsReactionKey(emoji: string) {
+  return !(emoji in Object.prototype);
+}
+
+/**
  * Retrieves the original message of a reaction
  */
 const getMessageByReaction = async (
@@ -153,6 +163,11 @@ const handleMessageReaction = async ({
 }) => {
   if (!reaction.emoji) {
     window?.log?.warn(`There is no emoji for the reaction ${reaction}.`);
+    return undefined;
+  }
+
+  if (!canBeUsedAsReactionKey(reaction.emoji)) {
+    window?.log?.warn('Received a reaction with an invalid emoji. Ignoring it');
     return undefined;
   }
 
@@ -298,6 +313,10 @@ const handleOpenGroupMessageReactions = async (
     const reacts: ReactionList = {};
     Object.keys(reactions).forEach(key => {
       const emoji = decodeURI(key);
+      if (!canBeUsedAsReactionKey(emoji)) {
+        window?.log?.warn('Received an opengroup reaction with an invalid emoji. Ignoring it');
+        return;
+      }
       const you = reactions[key].you || false;
       let reactors = reactions[key].reactors ?? [];
 

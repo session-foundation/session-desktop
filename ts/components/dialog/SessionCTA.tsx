@@ -530,6 +530,12 @@ function aProSettingsScreenIsOpen(): boolean {
   return page === 'pro' || page === 'proNonOriginating';
 }
 
+/**
+ * Whether the donate appeal is shown automatically at app start. Setting `enabled` back to `true`
+ * restores the previous behaviour.
+ */
+export const automaticDonationCTA = { enabled: false };
+
 export async function handleTriggeredCTAs(dispatch: Dispatch<any>, fromAppStart: boolean) {
   // The Pro CTAs must never fire off an unconfirmed status: the flags are persisted, so a previous run's
   // "expired" verdict outlives the entitlement it described, and showing it after an out-of-band renewal
@@ -566,6 +572,9 @@ export async function handleTriggeredCTAs(dispatch: Dispatch<any>, fromAppStart:
     );
     await Storage.put(SettingsKey.proExpiredCTA, false);
   } else {
+    if (!automaticDonationCTA.enabled) {
+      return;
+    }
     if (!fromAppStart) {
       // we only want to show the DonateCTA when the app starts, if needed
       return;

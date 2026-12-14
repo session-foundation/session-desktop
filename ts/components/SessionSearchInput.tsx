@@ -6,7 +6,8 @@ import styled from 'styled-components';
 import { getAppDispatch } from '../state/dispatch';
 import { searchActions, type DoSearchActionType, type SearchType } from '../state/ducks/search';
 import { getConversationsCount } from '../state/selectors/conversations';
-import { useLeftOverlayModeType } from '../state/selectors/section';
+import { useConversationListCollapsed, useLeftOverlayModeType } from '../state/selectors/section';
+import { sectionActions } from '../state/ducks/section';
 import { tr } from '../localization/localeTools';
 import { SessionLucideIconButton } from './icon/SessionIconButton';
 import { LUCIDE_ICONS_UNICODE } from './icon/lucide';
@@ -70,10 +71,19 @@ export const SessionSearchInput = ({ searchType }: { searchType: SearchType }) =
   const convoCount = useSelector(getConversationsCount);
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const conversationListCollapsed = useConversationListCollapsed();
 
   useKeyboardShortcut({
     shortcut: KbdShortcut.conversationListSearch,
-    handler: () => inputRef.current?.focus(),
+    handler: () => {
+      if (!conversationListCollapsed) {
+        inputRef.current?.focus();
+        return;
+      }
+      // the input is under display: none until the list is drawn again, and cannot take focus
+      dispatch(sectionActions.setConversationListCollapsed(false));
+      requestAnimationFrame(() => inputRef.current?.focus());
+    },
   });
 
   // just after onboard we only have a conversation with ourself

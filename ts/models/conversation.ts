@@ -27,6 +27,7 @@ import { MessageModel } from './message';
 import { MessageAttributesOptionals, type MessageAttributes } from './messageType';
 
 import { Data } from '../data/data';
+import { refreshSentFiveMessages } from '../util/sentFiveMessages';
 import { OpenGroupUtils } from '../session/apis/open_group_api/utils';
 import { getOpenGroupV2FromConversationId } from '../session/apis/open_group_api/utils/OpenGroupUtils';
 import {
@@ -1236,7 +1237,7 @@ export class ConversationModel extends Model<ConversationAttributes> {
       }
     }
 
-    return this.addSingleMessage({
+    const added = await this.addSingleMessage({
       ...messageAttributes,
       conversationId: this.id,
       source: sender,
@@ -1245,6 +1246,12 @@ export class ConversationModel extends Model<ConversationAttributes> {
       unread: READ_MESSAGE_STATE.read, // an outgoing message must be already read
       received_at: messageAttributes.sent_at, // make sure to set a received_at timestamp for an outgoing message, so the order are right.
     });
+    if (!this.isOpenGroupV2()) {
+      // Control messages (group updates, timer changes, calls) have neither.
+      const visible = Boolean(messageAttributes.body) || !isEmpty(messageAttributes.attachments);
+      void refreshSentFiveMessages({ justSent: visible });
+    }
+    return added;
   }
 
   public async addSingleIncomingMessage(

@@ -606,10 +606,16 @@ async function handleMemberAddedFromUI({
   // this adds them to the members wrapper etc
   await handleWithoutHistoryMembers({ groupPk, withoutHistory });
 
-  if (withHistory.length || withoutHistory.length) {
-    // We now always want to call rekey(), even if only a supplemental key was needed.
-    // This is to take care of an edge case where a user is reinvited but considers himself kicked.
-    // See SES3299
+  // A member added without history gets its first key from a rekey, which also keeps it from
+  // reading anything sent before it joined. A member added with history gets the existing keys
+  // from the supplemental above and needs no rekey, unless a rekey made here has not been loaded
+  // back yet: the supplemental carries only loaded keys, so the newest key reaches that member only
+  // through another rekey. That rekey takes the pending one's generation, and the collision it makes
+  // is resolved by the next rekey libSession asks for.
+  const rekeyPending = withHistory.length
+    ? await MetaGroupWrapperActions.keysRekeyPending(groupPk)
+    : false;
+  if (withoutHistory.length || rekeyPending) {
     await MetaGroupWrapperActions.keyRekey(groupPk);
   }
   const createAtNetworkTimestamp = NetworkTime.now();

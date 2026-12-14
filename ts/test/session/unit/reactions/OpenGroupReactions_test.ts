@@ -40,6 +40,20 @@ describe('handleOpenGroupMessageReactions', () => {
     });
   });
 
+  it('ignores a reaction whose key is an inherited object key', async () => {
+    // JSON.parse is what gives `__proto__` as an own key, as in a server response
+    const reactions: OpenGroupReactionList = JSON.parse(
+      `{"__proto__": {"index": 0, "count": 1, "you": false, "reactors": ["${reactor}"]},
+        "🍭": {"index": 1, "count": 1, "you": false, "reactors": ["${reactor}"]}}`
+    );
+
+    const updated = await Reactions.handleOpenGroupMessageReactions(conversationId, 111, reactions);
+    const reacts = updated?.get('reacts');
+
+    expect(Object.keys(reacts ?? {})).to.be.deep.equal(['🍭']);
+    expect(Object.getPrototypeOf(reacts)).to.be.equal(Object.prototype);
+  });
+
   it('handles reactions without reactors', async () => {
     const reactions: OpenGroupReactionList = {
       '😄': { index: 0, count: 2, you: false },

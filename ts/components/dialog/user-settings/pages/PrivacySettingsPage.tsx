@@ -22,6 +22,7 @@ import {
 } from './userSettingsHooks';
 import { CallManager } from '../../../../session/utils';
 import { SessionButtonColor } from '../../../basic/SessionButton';
+import { PanelWithButtonInline } from '../../../buttons/panel/PanelWithButtonInline';
 import {
   useHasGiphyIntegrationEnabled,
   useHasLinkPreviewEnabled,
@@ -132,6 +133,41 @@ function NoPasswordSubSection() {
         }}
         buttonColor={SessionButtonColor.PrimaryDark}
         buttonText={tr('set')}
+      />
+    </PanelButtonGroup>
+  );
+}
+
+function BackupSubSection() {
+  const dispatch = getAppDispatch();
+  const hasPassword = Boolean(getPasswordHash());
+
+  return (
+    <PanelButtonGroup>
+      <PanelWithButtonInline
+        textElement={
+          <PanelButtonTextWithSubText
+            text={{ token: 'backupExport' }}
+            subText={{
+              token: hasPassword ? 'backupExportDescription' : 'backupExportNeedsPassword',
+            }}
+            textDataTestId="export-backup-settings-text"
+            subTextDataTestId="export-backup-settings-sub-text"
+          />
+        }
+        onClick={async () => {
+          dispatch(
+            userSettingsModal(
+              hasPassword
+                ? { userSettingsPage: 'export-backup' }
+                : { userSettingsPage: 'password', passwordAction: 'set' }
+            )
+          );
+        }}
+        buttonColor={SessionButtonColor.PrimaryDark}
+        buttonText={hasPassword ? tr('export') : tr('passwordSet')}
+        rowDataTestId="export-backup-settings-row"
+        buttonDataTestId="export-backup-settings-button"
       />
     </PanelButtonGroup>
   );
@@ -271,6 +307,9 @@ export function PrivacySettingsPage(modalState: UserSettingsModalState) {
 
       <PanelLabelWithDescription title={{ token: 'passwords' }} />
       <PasswordSubSection />
+
+      <PanelLabelWithDescription title={{ token: 'backups' }} />
+      <BackupSubSection />
     </UserSettingsModalContainer>
   );
 }

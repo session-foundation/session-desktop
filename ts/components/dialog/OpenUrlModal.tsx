@@ -15,6 +15,7 @@ import { SpacerXS } from '../basic/Text';
 import { ModalDescription } from './shared/ModalDescriptionContainer';
 import { tr } from '../../localization/localeTools';
 import { registerUrlInteraction, URLInteraction } from '../../util/urlHistory';
+import { LinkPreviews } from '../../util/linkPreviews';
 
 const StyledScrollDescriptionContainer = styled.div`
   max-height: 150px;
@@ -23,6 +24,10 @@ const StyledScrollDescriptionContainer = styled.div`
 `;
 
 async function openUrl(url: string) {
+  if (!LinkPreviews.isLinkSafeToOpen(url)) {
+    window?.log?.warn('openUrl: not opening a url that is not http or https');
+    return;
+  }
   void shell.openExternal(url);
   await registerUrlInteraction(url, URLInteraction.OPEN);
 }
@@ -90,6 +95,10 @@ export function OpenUrlModal(props: OpenUrlModalState) {
 }
 
 export const showLinkVisitWarningDialog = (urlToOpen: string, dispatch: Dispatch<any>) => {
+  if (!LinkPreviews.isLinkSafeToOpen(urlToOpen)) {
+    window?.log?.warn('showLinkVisitWarningDialog: not offering a url that is not http or https');
+    return;
+  }
   dispatch(
     updateOpenUrlModal({
       urlToOpen,

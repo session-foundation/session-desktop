@@ -55,6 +55,7 @@ const channelsToMake = new Set([
   'markAllAsReadByConversationNoExpiration',
   'getUnreadCountByConversation',
   'getMessageCountByType',
+  'getOutgoingMessageCountOutsideCommunities',
   'removeAllMessagesInConversation',
   'findAllMessageFromSendersInConversation',
   'findAllMessageHashesInConversation',

@@ -60,7 +60,7 @@ import {
 import { useDebugKey } from '../../hooks/useDebugKey';
 import { UpdateProRevocationList } from '../../session/utils/job_runners/jobs/UpdateProRevocationListJob';
 import { getIsProAvailableMemo } from '../../hooks/useIsProAvailable';
-import { getIsAppFocused } from '../../state/selectors/section';
+import { getIsAppFocused, useConversationListCollapsed } from '../../state/selectors/section';
 import { refreshProStatusOnStartupIfNeeded } from '../../state/ducks/proBackendData';
 import { SettingsKey } from '../../data/settings-key';
 import { useKeyboardShortcut } from '../../hooks/useKeyboardShortcut';
@@ -71,6 +71,8 @@ import { useOverlayChooseAction } from '../../hooks/useOverlayChooseAction';
 import { Flex } from '../basic/Flex';
 import { FlexSpacer } from '../basic/Text';
 import { focusVisibleOutline } from '../../styles/focusVisible';
+import { sectionActions } from '../../state/ducks/section';
+import { tr } from '../../localization/localeTools';
 
 const StyledContainerAvatar = styled.button`
   position: relative;
@@ -191,6 +193,60 @@ function useNewConversationKeyboardShortcut() {
   useKeyboardShortcut({ shortcut: KbdShortcut.joinCommunity, handler: () => openJoinCommunity() });
 }
 
+function useToggleConversationListShortcut() {
+  const dispatch = getAppDispatch();
+  const collapsed = useConversationListCollapsed();
+
+  useKeyboardShortcut({
+    shortcut: KbdShortcut.toggleConversationList,
+    handler: () => dispatch(sectionActions.setConversationListCollapsed(!collapsed)),
+  });
+}
+
+export const conversationListElementId = 'conversation-list';
+
+/**
+ * The button unmounts once the list is shown, so keyboard focus is moved into the list
+ * rather than dropped on the body.
+ */
+function focusConversationList() {
+  const list = document.getElementById(conversationListElementId);
+  const searchInput = list?.querySelector('input');
+  (searchInput ?? list)?.focus();
+}
+
+/**
+ * Only drawn while the conversation list is collapsed: collapsing it is done with the shortcut.
+ */
+function ShowConversationListButton() {
+  const dispatch = getAppDispatch();
+  const collapsed = useConversationListCollapsed();
+
+  if (!collapsed) {
+    return null;
+  }
+
+  return (
+    <SessionLucideIconButton
+      margin="0 0 0 0"
+      iconSize="medium"
+      padding="var(--margins-md)"
+      unicode={LUCIDE_ICONS_UNICODE.PANEL_LEFT_OPEN}
+      ariaLabel={tr('toggleConversationList')}
+      title={tr('toggleConversationList')}
+      dataTestId="show-conversation-list"
+      onClick={e => {
+        dispatch(sectionActions.setConversationListCollapsed(false));
+        // Enter calls onClick without an event, Space clicks with a detail of 0
+        const fromKeyboard = !e || e.detail === 0;
+        if (fromKeyboard) {
+          requestAnimationFrame(focusConversationList);
+        }
+      }}
+    />
+  );
+}
+
 function useDebugThemeSwitch() {
   useDebugKey({
     withCtrl: true,
@@ -299,6 +355,7 @@ export const ActionsPanel = () => {
   useKeyboardShortcutsModalKeyboardShortcut();
   useUserSettingsModalKeyboardShortcut();
   useNewConversationKeyboardShortcut();
+  useToggleConversationListShortcut();
 
   useInterval(() => {
     if (!ourPrimaryConversation) {
@@ -372,6 +429,7 @@ export const ActionsPanel = () => {
           $flexGap="var(--margins-lg)"
           $flexDirection="column"
         >
+          <ShowConversationListButton />
           <OnionStatusLight
             handleClick={() => {
               dispatch(onionPathModal({}));

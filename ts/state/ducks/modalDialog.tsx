@@ -32,6 +32,7 @@ export type UserSettingsPage =
   | 'blocked-contacts'
   | 'clear-data'
   | 'password'
+  | 'export-backup'
   | 'preferences'
   | 'network'
   | 'pro'

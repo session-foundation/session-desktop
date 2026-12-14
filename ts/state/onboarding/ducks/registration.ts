@@ -7,6 +7,8 @@ export enum Onboarding {
   CreateAccount,
   /** uses AccountRestoration internally */
   RestoreAccount,
+  /** loads a folder made with Export Backup, then restarts on the password screen */
+  RestoreBackup,
 }
 
 export enum AccountCreation {

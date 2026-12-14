@@ -70,6 +70,9 @@ window.setZoomFactor = number => {
   webFrame.setZoomFactor(number);
 };
 
+// Whether the database key is sealed by the OS keychain (no app password, and a keychain available)
+window.isDatabaseKeySealed = () => ipc.sendSync('get-database-key-sealed');
+
 // Set the password for the database
 window.setPassword = async (passPhrase, oldPhrase) =>
   new Promise((resolve, reject) => {

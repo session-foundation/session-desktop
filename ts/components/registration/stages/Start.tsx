@@ -13,8 +13,8 @@ import {
   setDirection,
   setOnboardingStep,
 } from '../../../state/onboarding/ducks/registration';
-import { SessionButton } from '../../basic/SessionButton';
-import { SpacerLG } from '../../basic/Text';
+import { SessionButton, SessionButtonType } from '../../basic/SessionButton';
+import { SpacerLG, SpacerSM } from '../../basic/Text';
 import { resetRegistration } from '../RegistrationStages';
 import { TermsAndConditions } from '../TermsAndConditions';
 import { tr } from '../../../localization/localeTools';
@@ -64,7 +64,20 @@ export const Start = () => {
         text={tr('onboardingAccountExists')}
         dataTestId="existing-account-button"
       />
-      <SpacerLG />
+      <SpacerSM />
+      <SessionButton
+        ariaLabel={'Restore backup button'}
+        buttonType={SessionButtonType.Simple}
+        onClick={() => {
+          dispatch(setDirection('forward'));
+          dispatch(setOnboardingStep(Onboarding.RestoreBackup));
+        }}
+        // Secondary text, as Export Logs on the mobile clients' start up error screens.
+        style={{ color: 'var(--text-secondary-color)' }}
+        text={tr('backupRestore')}
+        dataTestId="restore-backup-button"
+      />
+      <SpacerSM />
       <TermsAndConditions />
     </StyledStart>
   );

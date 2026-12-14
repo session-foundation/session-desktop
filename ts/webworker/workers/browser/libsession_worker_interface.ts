@@ -634,6 +634,10 @@ export const MetaGroupWrapperActions: MetaGroupWrapperActionsCalls = {
     callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'keysNeedsRekey']) as Promise<
       ReturnType<MetaGroupWrapperActionsCalls['keysNeedsRekey']>
     >,
+  keysRekeyPending: async (groupPk: GroupPubkeyType) =>
+    callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'keysRekeyPending']) as Promise<
+      ReturnType<MetaGroupWrapperActionsCalls['keysRekeyPending']>
+    >,
   keyGetAll: async (groupPk: GroupPubkeyType) =>
     callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'keyGetAll']) as Promise<
       ReturnType<MetaGroupWrapperActionsCalls['keyGetAll']>
@@ -649,6 +653,25 @@ export const MetaGroupWrapperActions: MetaGroupWrapperActionsCalls = {
   activeHashesByConfig: async (groupPk: GroupPubkeyType) =>
     callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'activeHashesByConfig']) as Promise<
       ReturnType<MetaGroupWrapperActionsCalls['activeHashesByConfig']>
+    >,
+  activeKeyMessages: async (groupPk: GroupPubkeyType) =>
+    callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'activeKeyMessages']) as Promise<
+      ReturnType<MetaGroupWrapperActionsCalls['activeKeyMessages']>
+    >,
+  keysReplaceMessageHash: async (
+    groupPk: GroupPubkeyType,
+    storedHash: string,
+    returnedHash: string
+  ) =>
+    callLibSessionWorker([
+      `MetaGroupConfig-${groupPk}`,
+      'keysReplaceMessageHash',
+      storedHash,
+      returnedHash,
+    ]) as Promise<ReturnType<MetaGroupWrapperActionsCalls['keysReplaceMessageHash']>>,
+  keysUnretainedHashes: async (groupPk: GroupPubkeyType) =>
+    callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'keysUnretainedHashes']) as Promise<
+      ReturnType<MetaGroupWrapperActionsCalls['keysUnretainedHashes']>
     >,
   loadKeyMessage: async (
     groupPk: GroupPubkeyType,

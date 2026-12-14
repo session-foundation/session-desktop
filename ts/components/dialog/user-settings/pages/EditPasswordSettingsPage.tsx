@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { isEmpty } from 'lodash';
+import styled from 'styled-components';
 
 import {
   PanelButtonGroup,
@@ -43,6 +44,15 @@ function StrengthCriteria(opts: { isMet: boolean } & WithTrArgs) {
     </Flex>
   );
 }
+
+const StyledForgetWarning = styled.div`
+  display: flex;
+  align-items: flex-start;
+  gap: var(--margins-sm);
+  color: var(--warning-color);
+  font-size: var(--font-size-sm);
+  line-height: 1.3;
+`;
 
 function showError(error: string | null) {
   if (!error) {
@@ -333,6 +343,16 @@ export function EditPasswordSettingsPage(modalState: {
             />
           )}
         </Flex>
+        {!isRemove && (
+          <StyledForgetWarning data-testid="password-forget-warning">
+            <LucideIcon
+              unicode={LUCIDE_ICONS_UNICODE.TRIANGLE_ALERT}
+              iconSize="small"
+              iconColor="var(--warning-color)"
+            />
+            <span>{tr('passwordForgetWarning')}</span>
+          </StyledForgetWarning>
+        )}
       </PanelButtonGroup>
 
       {!isRemove && (

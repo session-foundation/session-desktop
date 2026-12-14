@@ -129,6 +129,41 @@ describe('ReactionMessage', () => {
     clock.restore();
   });
 
+  describe('emoji that is an inherited object key', () => {
+    const { REACT, REMOVE } = SignalService.DataMessage.Reaction.Action;
+
+    afterEach(() => {
+      // do not let a failing run leak into the other tests
+      delete (Object.prototype as any).you;
+      delete (Object as any).you;
+      delete (Object.prototype.toString as any).you;
+    });
+
+    ['__proto__', 'constructor', 'toString'].forEach(emoji => {
+      [REACT, REMOVE].forEach(action => {
+        it(`ignores action ${action} with "${emoji}" as emoji`, async () => {
+          const reaction: SignalService.DataMessage.IReaction = {
+            id: Number(originalMessage.get('sent_at')),
+            author: originalMessage.get('source'),
+            emoji,
+            action,
+          };
+
+          const updatedMessage = await Reactions.handleMessageReaction({
+            reaction,
+            sender: TestUtils.generateFakePubKeyStr(),
+            you: false,
+          });
+
+          expect(updatedMessage, 'the reaction should be ignored').to.be.undefined;
+          expect('you' in {}, 'Object.prototype should not be modified').to.be.false;
+          expect('you' in Object, 'Object should not be modified').to.be.false;
+          expect('you' in Object.prototype.toString, 'toString should not be modified').to.be.false;
+        });
+      });
+    });
+  });
+
   afterEach(() => {
     Sinon.restore();
   });

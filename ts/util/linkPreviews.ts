@@ -13,6 +13,16 @@ function maybeParseHref(href: string) {
   }
 }
 
+/**
+ * Only http and https links are handed to the operating system.
+ * Anything else (`file:`, `ftp:`, `mailto:`, a link without a protocol, something that is not a
+ * url at all...) must not reach `shell.openExternal`.
+ */
+function isLinkSafeToOpen(href: string) {
+  const url = maybeParseHref(href);
+  return Boolean(url && (url.protocol === 'http:' || url.protocol === 'https:'));
+}
+
 function isLinkSafeToPreview(href: string) {
   const url = maybeParseHref(href);
   return Boolean(url && url.protocol === 'https:' && !isLinkSneaky(href));
@@ -148,4 +158,10 @@ function isLinkSneaky(href: string) {
   return [...pathAndHash].some(character => !VALID_URI_CHARACTERS.has(character));
 }
 
-export const LinkPreviews = { isLinkSneaky, getDomain, findLinks, isLinkSafeToPreview };
+export const LinkPreviews = {
+  isLinkSneaky,
+  getDomain,
+  findLinks,
+  isLinkSafeToOpen,
+  isLinkSafeToPreview,
+};

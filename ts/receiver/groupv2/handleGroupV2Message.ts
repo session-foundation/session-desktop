@@ -159,6 +159,11 @@ async function handleGroupUpdateInviteMessage({
 
   // not sure if we should drop it, or set it again? They should be the same anyway
   found.authData = inviteMessage.memberAuthData;
+  // Every invite, including a re-invite after a kick, sets the join time, and so does one still
+  // pending. A kick stored before it is from an earlier membership and is ignored. The invite's
+  // signed time is used rather than the time it arrives, so that a kick sent after the invite but
+  // before this device saw the invite still applies.
+  found.joinedAtSeconds = Math.floor(signatureTimestamp / 1000);
 
   await UserGroupsWrapperActions.setGroup(found);
   await UserGroupsWrapperActions.markGroupInvited(groupPk);
