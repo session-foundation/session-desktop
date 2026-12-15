@@ -133,6 +133,12 @@ type ProAccessDetailsSourceData = {
 type ProAccessDetails = {
   currentStatus: ProStatus;
   autoRenew: boolean;
+  /**
+   * The auto-renewing flag from synced config. Unlike `autoRenew`, it does not wait for a response and
+   * has no default of `true`, so it is right before the first response of a run and after a failed one.
+   * A response writes the flag to config, so the two agree once one has landed.
+   */
+  autoRenewFromConfig: boolean;
   inGracePeriod: boolean;
   isProcessingRefund: boolean;
   variant: ProAccessVariant;
@@ -325,10 +331,14 @@ function processProBackendData({
   // Refund-requested is now a synced config flag (UserProfile key R), not a backend response field.
   // Read it from the cached user config; libsession applies the 1-week read gate.
   let refundRequested: number | null = null;
+  let autoRenewingInConfig = false;
   try {
-    refundRequested = getCachedUserConfig().refundRequested;
+    const cached = getCachedUserConfig();
+    refundRequested = cached.refundRequested;
+    autoRenewingInConfig = cached.proAutoRenewing;
   } catch {
-    // cached user config not initialised yet (e.g. pre-login): treat as no refund in progress
+    // cached user config not initialised yet (e.g. pre-login): treat as no refund in progress and not
+    // auto-renewing
   }
   const isProcessingRefund = !!refundRequested;
 
@@ -337,6 +347,7 @@ function processProBackendData({
       currentStatus:
         data?.userStatus ?? seededStatus ?? defaultProAccessDetailsSourceData.currentStatus,
       autoRenew,
+      autoRenewFromConfig: proAutoRenewWithMock(autoRenewingInConfig),
       inGracePeriod,
       isProcessingRefund,
       variant,

@@ -2,7 +2,10 @@ import Sinon from 'sinon';
 import { expect } from 'chai';
 
 import * as UserConfigInterface from '../../../../webworker/workers/browser/libsession/libsession_worker_userconfig_interface';
-import { getProBackendCurrentUserStatus } from '../../../../state/selectors/proBackendData';
+import {
+  getProBackendCurrentUserStatus,
+  getProBackendProStatus,
+} from '../../../../state/selectors/proBackendData';
 import { ProStatus } from '../../../../session/apis/pro_backend_api/types';
 import { NetworkTime } from '../../../../util/NetworkTime';
 import { Storage } from '../../../../util/storage';
@@ -61,5 +64,38 @@ describe('getProBackendCurrentUserStatus seeded from synced config', () => {
   it('is expired past the access expiry when there is no grace period', () => {
     seedConfig({ accessExpiryMs: now - DURATION.HOURS, graceMs: 0 });
     expect(getProBackendCurrentUserStatus(stateWithoutResponse)).to.eq(ProStatus.Expired);
+  });
+});
+
+describe('getProBackendProStatus auto-renewing flag from synced config', () => {
+  beforeEach(() => {
+    Sinon.stub(NetworkTime, 'now').returns(now);
+    Sinon.stub(Storage, 'get').returns(undefined);
+  });
+
+  afterEach(() => {
+    Sinon.restore();
+  });
+
+  function seedAutoRenewing(proAutoRenewing: boolean) {
+    Sinon.stub(UserConfigInterface, 'getCachedUserConfig').returns({
+      proAccessExpiry: now + DURATION.DAYS,
+      proGracePeriod: 0,
+      proAutoRenewing,
+      proConfig: null,
+      refundRequested: null,
+    } as unknown as ReturnType<typeof UserConfigInterface.getCachedUserConfig>);
+  }
+
+  it('is not auto-renewing before any response when config says so, whatever the default', () => {
+    seedAutoRenewing(false);
+    const { data } = getProBackendProStatus(stateWithoutResponse);
+    expect(data.autoRenew).to.eq(true);
+    expect(data.autoRenewFromConfig).to.eq(false);
+  });
+
+  it('is auto-renewing before any response when config says so', () => {
+    seedAutoRenewing(true);
+    expect(getProBackendProStatus(stateWithoutResponse).data.autoRenewFromConfig).to.eq(true);
   });
 });

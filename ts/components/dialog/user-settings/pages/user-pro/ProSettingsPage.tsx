@@ -900,7 +900,7 @@ function ManageProCurrentAccess({ state }: SectionProps) {
         dataTestId="pro-settings-manage-header"
       />
       <PanelButtonGroup>
-        {data.autoRenew && !isStfGrant(data.provider) ? (
+        {data.autoRenewFromConfig && !isStfGrant(data.provider) ? (
           <PanelIconButton
             text={{ token: 'cancelAccess' }}
             dataTestId="cancel-pro-button"
