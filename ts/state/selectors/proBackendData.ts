@@ -338,7 +338,12 @@ function processProBackendData({
     // cached user config not initialised yet (e.g. pre-login): treat as no refund in progress and not
     // auto-renewing
   }
-  const isProcessingRefund = !!refundRequested;
+  // Only Apple's refund sheet sets the flag, and it is one flag per account rather than per payment. So
+  // it describes an App Store payment, and is honoured only while the latest payment is one, or while no
+  // payment is known yet. Once a later Google plan or grant is the latest payment, a flag left from an
+  // earlier Apple refund would otherwise show "Refund Requested" for a store that has no refund pending.
+  const isProcessingRefund =
+    !!refundRequested && (!provider || provider === ProPaymentProvider.AppStore);
 
   return {
     data: {

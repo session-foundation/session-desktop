@@ -6,7 +6,7 @@ import {
   getProBackendCurrentUserStatus,
   getProBackendProStatus,
 } from '../../../../state/selectors/proBackendData';
-import { ProStatus } from '../../../../session/apis/pro_backend_api/types';
+import { ProPaymentProvider, ProStatus } from '../../../../session/apis/pro_backend_api/types';
 import { NetworkTime } from '../../../../util/NetworkTime';
 import { Storage } from '../../../../util/storage';
 import { DURATION } from '../../../../session/constants';
@@ -140,5 +140,73 @@ describe('getProBackendProStatus refund window on a cold launch', () => {
     expect(getProBackendProStatus(stateWithoutResponse).data.isPlatformRefundAvailable).to.eq(
       false
     );
+  });
+});
+
+describe('getProBackendProStatus refund-requested flag', () => {
+  beforeEach(() => {
+    Sinon.stub(NetworkTime, 'now').returns(now);
+    Sinon.stub(UserConfigInterface, 'getCachedUserConfig').returns({
+      proAccessExpiry: now + DURATION.DAYS,
+      proGracePeriod: 0,
+      proAutoRenewing: true,
+      proConfig: null,
+      refundRequested: now - DURATION.HOURS,
+    } as unknown as ReturnType<typeof UserConfigInterface.getCachedUserConfig>);
+  });
+
+  afterEach(() => {
+    Sinon.restore();
+  });
+
+  function storeLatestPaymentFrom(paymentProvider: string | null) {
+    Sinon.stub(Storage, 'get').returns(
+      paymentProvider === null
+        ? undefined
+        : ({ userStatus: ProStatus.Active, latestPayment: { paymentProvider } } as any)
+    );
+  }
+
+  it('is honoured while the latest payment is from the App Store', () => {
+    storeLatestPaymentFrom(ProPaymentProvider.AppStore);
+    expect(getProBackendProStatus(stateWithoutResponse).data.isProcessingRefund).to.eq(true);
+  });
+
+  it('is honoured while no payment is known yet', () => {
+    storeLatestPaymentFrom(null);
+    expect(getProBackendProStatus(stateWithoutResponse).data.isProcessingRefund).to.eq(true);
+  });
+
+  it('is ignored once the latest payment is a Google plan', () => {
+    storeLatestPaymentFrom(ProPaymentProvider.GooglePlay);
+    expect(getProBackendProStatus(stateWithoutResponse).data.isProcessingRefund).to.eq(false);
+  });
+
+  it('is ignored once the latest payment is a grant', () => {
+    storeLatestPaymentFrom(ProPaymentProvider.Stf);
+    expect(getProBackendProStatus(stateWithoutResponse).data.isProcessingRefund).to.eq(false);
+  });
+
+  it('is ignored when a response this run names a Google plan', () => {
+    storeLatestPaymentFrom(null);
+    const stateWithGoogleResponse = {
+      proBackendData: {
+        details: {
+          isLoading: false,
+          isFetching: false,
+          isError: false,
+          lastFetchedMs: now,
+          data: {
+            userStatus: ProStatus.Active,
+            autoRenewing: true,
+            // No expiry, so the selector formats no date, which would need the locale.
+            expiryMs: 0,
+            gracePeriodDurationMs: 0,
+            latestPayment: { paymentProvider: ProPaymentProvider.GooglePlay },
+          },
+        },
+      },
+    } as unknown as StateType;
+    expect(getProBackendProStatus(stateWithGoogleResponse).data.isProcessingRefund).to.eq(false);
   });
 });
