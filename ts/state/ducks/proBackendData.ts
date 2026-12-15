@@ -16,6 +16,7 @@ import { ProStatusResultType } from '../../session/apis/pro_backend_api/schemas'
 import { proErrorMessage } from '../../session/apis/pro_backend_api/proErrorMessage';
 import { Storage } from '../../util/storage';
 import { NetworkTime } from '../../util/NetworkTime';
+import { clampTimeoutDelay, MAX_TIMEOUT_DELAY_MS } from '../../util/timer';
 import { DURATION } from '../../session/constants';
 import {
   getCachedUserConfig,
@@ -634,13 +635,20 @@ export async function scheduleUserExpiryStatusWake(): Promise<void> {
       // thing that decides whether a cold start may fetch at all.
       return;
     }
+    // A paid-through date can sit further out than `setTimeout` can wait. A timer armed at the ceiling
+    // fires early, so it re-derives both instants from config instead of fetching.
+    const firesEarly = delayMs > MAX_TIMEOUT_DELAY_MS;
     userExpiryWakeIds.push(
       setTimeout(() => {
+        if (firesEarly) {
+          void scheduleUserExpiryStatusWake();
+          return;
+        }
         // Floored, like every other routine trigger — a nudge, not a "go right now".
         window.inboxStore?.dispatch(
           proBackendDataActions.refreshGetProStatusFromProBackend({}) as any
         );
-      }, delayMs)
+      }, clampTimeoutDelay(delayMs))
     );
   });
 }
@@ -823,11 +831,13 @@ function scheduleReconcileWake(atMs: number) {
   if (reconcileWakeId) {
     clearTimeout(reconcileWakeId);
   }
+  // A renewal target can sit further out than `setTimeout` can wait. The delay is clamped, and a wake at
+  // the ceiling is harmless because `reconcileProProof` re-derives the target and re-arms.
   reconcileWakeId = setTimeout(
     () => {
       void reconcileProProof();
     },
-    Math.max(atMs - NetworkTime.now(), 0)
+    clampTimeoutDelay(atMs - NetworkTime.now())
   );
 }
 

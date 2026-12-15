@@ -2,6 +2,7 @@ import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import { currentUserProofIsValid } from '../../session/utils/ProAccess';
 import { getCachedUserConfig } from '../../webworker/workers/browser/libsession/libsession_worker_userconfig_interface';
 import { NetworkTime } from '../../util/NetworkTime';
+import { clampTimeoutDelay } from '../../util/timer';
 import { ProRevocationCache } from '../../session/revocation_list/pro_revocation_list';
 
 export type ProAccessState = {
@@ -93,9 +94,7 @@ export function refreshProAccess() {
     return;
   }
 
-  // `setTimeout` is clamped to a signed 32-bit delay, and a proof can legitimately sit further out than
-  // that (~24.9 days), so re-arm at the ceiling instead of firing immediately on overflow.
-  const untilChangeMs = Math.max(0, nextChangeMs - NetworkTime.now());
-  const maxDelayMs = 2 ** 31 - 1;
-  expiryTimer = setTimeout(refreshProAccess, Math.min(untilChangeMs, maxDelayMs));
+  // A proof can expire further out than `setTimeout` can wait (about 24.9 days). The delay is clamped,
+  // and a timer that fires at the ceiling is harmless because this function recomputes and re-arms.
+  expiryTimer = setTimeout(refreshProAccess, clampTimeoutDelay(nextChangeMs - NetworkTime.now()));
 }
