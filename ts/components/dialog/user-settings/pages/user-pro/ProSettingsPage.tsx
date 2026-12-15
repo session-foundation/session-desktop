@@ -76,6 +76,7 @@ import { formatNumber } from '../../../../../util/i18n/formatting/generics';
 import { NetworkTime } from '../../../../../util/NetworkTime';
 import { DURATION } from '../../../../../session/constants';
 import { proBackendDataActions } from '../../../../../state/ducks/proBackendData';
+import { isStfGrant } from './stfGrant';
 
 type ProSettingsModalState = {
   fromCTA?: boolean;
@@ -897,7 +898,7 @@ function ManageProCurrentAccess({ state }: SectionProps) {
         dataTestId="pro-settings-manage-header"
       />
       <PanelButtonGroup>
-        {data.autoRenew ? (
+        {data.autoRenew && !isStfGrant(data.provider) ? (
           <PanelIconButton
             text={{ token: 'cancelAccess' }}
             dataTestId="cancel-pro-button"
