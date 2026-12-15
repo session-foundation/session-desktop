@@ -527,24 +527,14 @@ function ProInfoBlockRefundSessionSupport() {
   );
 }
 
-function ProInfoBlockRefundGooglePlay() {
-  const { data } = useProBackendProStatusLocal();
-  return (
-    <PanelButtonGroup containerStyle={containerStyle} dataTestId="pro-screen-refund-store-policies">
-      <ProInfoBlockRefundTitle>
-        <Localizer token="proRefunding" />
-      </ProInfoBlockRefundTitle>
-      <Localizer token="proRefundRequestStorePolicies" platform={data.providerConstants.platform} />
-      <ProInfoBlockRefundTitle>
-        <Localizer token="important" />
-      </ProInfoBlockRefundTitle>
-      <Localizer token="proImportantDescription" />
-    </PanelButtonGroup>
-  );
-}
-
+/**
+ * Renders the refund options for a store plan while the store's refund window is open. The store
+ * decides the refund and shows only the purchases of the account that is signed in, so the page tells
+ * the user which account to use.
+ */
 function ProInfoBlockRefundIOS() {
   const { data } = useProBackendProStatusLocal();
+  const storeOrPlatform = useStoreOrPlatformFromProvider(data);
   return (
     <ProInfoBlockLayout
       dataTestId="pro-screen-refund-platform-account"
@@ -575,7 +565,7 @@ function ProInfoBlockRefundIOS() {
             textElement={
               <Localizer
                 token="requestRefundPlatformWebsite"
-                platform={data.providerConstants.platform}
+                platform={storeOrPlatform}
                 platform_account={data.providerConstants.platform_account}
               />
             }
@@ -595,9 +585,8 @@ function ProInfoBlockRefund() {
 
   switch (data.provider) {
     case ProPaymentProvider.AppStore:
-      return <ProInfoBlockRefundIOS />;
     case ProPaymentProvider.GooglePlay:
-      return <ProInfoBlockRefundGooglePlay />;
+      return <ProInfoBlockRefundIOS />;
     default:
       // STF, none (''), or an unknown/future provider slug -> the Session-support refund flow.
       return <ProInfoBlockRefundSessionSupport />;
@@ -706,14 +695,14 @@ function ProPageButtonRefund() {
         //
         // The window is what decides who can act: while it is open the store takes the request, and
         // once it closes only Session can, which is what the copy beside this button promises.
-        // The quick-refund link is Google Play's: it redirects into the Play store, so it is only a
-        // usable route for a plan bought there. An App Store plan reports its window as open for the
-        // whole subscription, so gating on the window alone would send an Apple subscriber to the
+        // The quick-refund link is Google Play's: it redirects to Google's web refund form, so it is
+        // only a usable route for a plan bought there. An App Store plan reports its window as open for
+        // the whole subscription, so gating on the window alone would send an Apple subscriber to the
         // wrong store's refund flow.
         if (opensStoreWebsite) {
           // libsession's own per-provider value. Note the slot: for Google Play its
-          // `refund_support_url` IS the Session short link that redirects into the Play store, so the
-          // url wanted for the window-OPEN route sits under libsession's "support" name.
+          // `refund_support_url` IS the Session short link that redirects to Google's web refund form,
+          // so the url wanted for the window-OPEN route sits under libsession's "support" name.
           //
           // No store check on top of the window, beyond leaving out a grant, which has no store:
           // `providerUrls` is looked up by the ORIGINATING provider, so an App Store plan yields Apple's
