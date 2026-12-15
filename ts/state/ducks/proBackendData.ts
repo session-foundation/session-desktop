@@ -466,6 +466,15 @@ async function handleExpiryCTAs(
     await Storage.remove(SettingsKey.proExpiredCTA);
   }
 
+  // Once the Expired window has closed, the CTA for this lapse can no longer be armed or shown, so the
+  // latch is dropped. This is what stops a lapsed account fetching its status: an expired response
+  // clears the access expiry from config unless a valid proof is still held, which leaves the startup
+  // gate no date to bound it by, and it then fetches for as long as the latch exists. An account that
+  // subscribes and lapses again arms a new window.
+  if (now >= expiredCTADeadlineMs && proExpiredCTA) {
+    await Storage.remove(SettingsKey.proExpiredCTA);
+  }
+
   // `status` is the authority on whether the account has lapsed, and it accounts for revocation, which no
   // date arithmetic here can see: a refund or chargeback reports Expired while the paid term is still in
   // the future. Keyed on the status alone, so it must run ahead of the date chain below — a revoked
@@ -722,7 +731,8 @@ async function coldStartShouldFetchProStatus(): Promise<boolean> {
     // No expiry in config: Pro was never held, or an outcome that ended entitlement cleared it. There is
     // no window left to compute — every bound below is derived from the access expiry — so the only thing that can still
     // want a fetch is an Expired CTA already latched by an earlier fetch. It gates on a status confirmed in
-    // *this* process, so without a fetch here it can never be shown and the flag would sit set forever.
+    // *this* process, so without a fetch here it can never be shown. The latch is bounded by the response
+    // instead: handleExpiryCTAs drops it once the Expired window has closed, which ends these fetches.
     const latchedExpiredCTA = Storage.get(SettingsKey.proExpiredCTA);
     return logGateDecision(
       !isUndefined(latchedExpiredCTA),
