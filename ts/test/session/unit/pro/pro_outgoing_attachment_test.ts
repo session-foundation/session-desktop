@@ -8,6 +8,7 @@ import { OutgoingUserProfile } from '../../../../types/message';
 import { UserUtils } from '../../../../session/utils';
 import * as UserConfigInterface from '../../../../webworker/workers/browser/libsession/libsession_worker_userconfig_interface';
 import { uuidV4 } from '../../../../util/uuid';
+import { buildSyncMessage } from '../../../../session/utils/sync/syncUtils';
 
 function proMessage({
   profileBitset,
@@ -82,6 +83,39 @@ describe('Outgoing Pro data', () => {
       const decoded = decodedProMessage(message);
       expect(decoded?.proof).to.not.eq(null);
       expect(Number(decoded?.messageBitset)).to.eq(1);
+    });
+  });
+
+  describe('sync copy', () => {
+    const ourPubkey = `05${'00'.repeat(32)}`;
+
+    function syncCopy(userProfile: OutgoingUserProfile | null) {
+      const copy = buildSyncMessage(
+        uuidV4(),
+        new SignalService.DataMessage({ body: 'body' }),
+        ourPubkey,
+        Date.now(),
+        { expirationType: 'unknown', expirationTimer: 0, messageExpirationFromRetrieve: null },
+        proMessage({ profileBitset: 1, messageBitset: 0 }),
+        userProfile
+      );
+      if (!copy) {
+        throw new Error('expected a sync copy');
+      }
+      return SignalService.Content.decode(copy.plainTextBuffer());
+    }
+
+    it('carries our profile and its Pro features when it is a message to Note to Self', () => {
+      const content = syncCopy(profile);
+      expect(content.dataMessage?.profile?.displayName).to.eq('Jane');
+      expect(content.proMessage?.proof).to.not.eq(null);
+      expect(Number(content.proMessage?.profileBitset)).to.eq(1);
+    });
+
+    it('carries no profile and no proof when it copies a message sent to someone else', () => {
+      const content = syncCopy(null);
+      expect(content.dataMessage?.profile ?? null).to.eq(null);
+      expect(content.proMessage ?? null).to.eq(null);
     });
   });
 
