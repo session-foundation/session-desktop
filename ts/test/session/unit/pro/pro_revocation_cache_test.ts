@@ -154,4 +154,23 @@ describe('ProRevocationCache', () => {
       ).to.eq(true);
     });
   });
+
+  describe('isB64HashListed', () => {
+    it('returns true for a listed hash whether or not it is effective yet', async () => {
+      put.resolves();
+      await ProRevocationCache.loadFromDbIfNeeded();
+
+      await ProRevocationCache.setListItems([validItemEffective, validItemDelayed]);
+      expect(ProRevocationCache.isB64HashListed(validItemEffective.revocationTagB64)).to.eq(true);
+      expect(ProRevocationCache.isB64HashListed(validItemDelayed.revocationTagB64)).to.eq(true);
+    });
+
+    it('returns false for a hash that is not listed', async () => {
+      put.resolves();
+      await ProRevocationCache.loadFromDbIfNeeded();
+
+      await ProRevocationCache.setListItems([validItemEffective]);
+      expect(ProRevocationCache.isB64HashListed(validItemDelayed.revocationTagB64)).to.eq(false);
+    });
+  });
 });

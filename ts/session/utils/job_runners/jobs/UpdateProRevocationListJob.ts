@@ -15,6 +15,7 @@ import { stringify } from '../../../../types/sqlSharedTypes';
 import {
   persistProConfigWrite,
   proBackendDataActions,
+  requestReplacementForListedProof,
 } from '../../../../state/ducks/proBackendData';
 import { refreshProAccess } from '../../../../state/ducks/proAccess';
 import {
@@ -25,6 +26,8 @@ import { ConvoHub } from '../../../conversations';
 import { uuidV4 } from '../../../../util/uuid';
 import { SettingsKey } from '../../../../data/settings-key';
 import { Storage } from '../../../../util/storage';
+import { NetworkTime } from '../../../../util/NetworkTime';
+import { clampTimeoutDelay } from '../../../../util/timer';
 
 /**
  * Start with null, that means we need to check the nextRunAtMs from the DB
@@ -56,6 +59,60 @@ async function refreshNextRunAtMsIfNeeded() {
   }
 
   return nextRunAtMs;
+}
+
+let ownProofEffectiveWakeId: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Acts on our own proof when its revocation tag is on the stored revocation list.
+ *
+ * The backend lists a revoked proof well before the revocation takes effect, so that its owner sees the
+ * entry and gets a new proof before anyone else stops honouring the old one. While the entry is not yet
+ * effective this requests a replacement, keeps the listed proof, and arms a wake for the effective time.
+ * Once the entry is effective and the proof has not been replaced, the proof is cleared and the status
+ * is fetched without the floor. The access expiry is still the old, future one, so what the account is
+ * now cannot be known locally, and a fetch made before the revocation cannot have seen it.
+ *
+ * Only reads the stored list, so it is safe to call at startup and after every poll; the backend is
+ * contacted only when our tag is listed.
+ */
+async function handleOwnProofOnRevocationList() {
+  if (ownProofEffectiveWakeId) {
+    clearTimeout(ownProofEffectiveWakeId);
+    ownProofEffectiveWakeId = null;
+  }
+  // With Pro off this device leaves our own Pro config to the devices that have it on
+  if (!getFeatureFlag('proAvailable')) {
+    return;
+  }
+  const ourTag = getCachedUserConfig().proConfig?.proProof.revocationTagB64;
+  if (!ourTag || !ProRevocationCache.isB64HashListed(ourTag)) {
+    return;
+  }
+
+  const effectiveMs = ProRevocationCache.pendingRevocationMsForB64Hash(ourTag);
+  if (effectiveMs !== null) {
+    // A wake at the ceiling re-runs this check, which re-arms it.
+    ownProofEffectiveWakeId = setTimeout(
+      () => {
+        void handleOwnProofOnRevocationList();
+      },
+      clampTimeoutDelay(effectiveMs - NetworkTime.now())
+    );
+    requestReplacementForListedProof(ourTag);
+    return;
+  }
+
+  // The renewal loop will not clear this proof on its own, because libsession's renewal target treats a
+  // revoked but unexpired proof as not due, so it would otherwise stay in config until it expires.
+  window.log.info(
+    'UpdateProRevocationListJob: our proof is effectively revoked and was not replaced. Clearing it.'
+  );
+  await UserConfigWrapperActions.removeProConfig();
+  await persistProConfigWrite();
+  window.inboxStore?.dispatch(
+    proBackendDataActions.refreshGetProStatusFromProBackend({ immediate: true }) as any
+  );
 }
 
 class UpdateProRevocationListJob extends PersistedJob<UpdateProRevocationListPersistedData> {
@@ -116,6 +173,9 @@ class UpdateProRevocationListJob extends PersistedJob<UpdateProRevocationListPer
         window.log.debug(
           `UpdateProRevocationListJob: no new revocations from our existing ticket #${ticketFromDb}`
         );
+        // An unchanged list still has to be checked: an entry for our proof may have become effective
+        // since the last check, or this process may not have acted on it yet.
+        await handleOwnProofOnRevocationList();
 
         return RunJobResult.Success;
       }
@@ -139,33 +199,9 @@ class UpdateProRevocationListJob extends PersistedJob<UpdateProRevocationListPer
         `UpdateProRevocationListJob: new revocations from ticket #${ticketFromDb}: to #${newTicket}. itemsCount: ${response.items.length}`
       );
 
-      const ourProConfig = getCachedUserConfig().proConfig;
+      // `ProRevocationCache.setListItems` above updated the cache, so this checks the new list.
+      await handleOwnProofOnRevocationList();
 
-      if (
-        // With Pro off this device leaves our own Pro config to the devices that have it on
-        getFeatureFlag('proAvailable') &&
-        ourProConfig &&
-        ourProConfig.proProof.revocationTagB64 &&
-        // `ProRevocationCache.setListItems` above updated the cache, so we can use it here
-        ProRevocationCache.isB64HashEffectivelyRevoked(ourProConfig.proProof.revocationTagB64)
-      ) {
-        // Our own proof is revoked: clear it directly. The renewal loop won't do this for us —
-        // renewal_target treats a still-unexpired proof as "not due", so a revoked-but-unexpired
-        // proof would otherwise linger in config (and stay attachable, §6.1) until natural expiry.
-        //
-        // The status fetch is immediate: what the account is now cannot be known locally — the access
-        // expiry is still the old, future one — and a fetch from before this revocation cannot have
-        // observed it, which is the assumption the routine floor rests on. It also ends the acquire
-        // loop, which libsession runs while the access expiry is still ahead of now.
-        window.log.info(
-          `UpdateProRevocationListJob: our current revocation tag is revoked. Clearing our pro proof.`
-        );
-        await UserConfigWrapperActions.removeProConfig();
-        await persistProConfigWrite();
-        window.inboxStore?.dispatch(
-          proBackendDataActions.refreshGetProStatusFromProBackend({ immediate: true }) as any
-        );
-      }
       // find all the conversations that have a revoked revocation tag and trigger a UI refresh on them
       const convos = ConvoHub.use().getConversations();
       convos.forEach(m => {
@@ -290,4 +326,5 @@ export const UpdateProRevocationList = {
   UpdateProRevocationListJob,
   queueNewJobIfNeeded,
   runOnStartup,
+  handleOwnProofOnRevocationList,
 };

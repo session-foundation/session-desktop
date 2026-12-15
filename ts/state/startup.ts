@@ -227,6 +227,10 @@ export const doAppStartUp = async () => {
     // relaunch has to be able to notice a renewal is due even on a launch that skips the status fetch —
     // the loop is otherwise only ever kicked by that fetch.
     void reconcileProProof();
+    // Checks our own proof against the stored revocation list, so a listing that arrived before this
+    // launch is acted on without waiting for the next poll. Placed here, after the swarm is ready,
+    // because a listed proof may need a replacement requested from the backend.
+    void UpdateProRevocationList.handleOwnProofOnRevocationList();
     if (window.inboxStore) {
       const delayedTimeout = getDataFeatureFlag('useLocalDevNet') && isTestIntegration() ? 2000 : 0;
       /**

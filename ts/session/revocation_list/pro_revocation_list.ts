@@ -112,6 +112,19 @@ function isB64HashEffectivelyRevoked(revocationTagBase64: string) {
 }
 
 /**
+ * Returns true if the hash is on the revocation list, whether or not its `effectiveMs` has passed.
+ *
+ * Only our own proof is checked this way. The backend lists a revoked proof well before its effective
+ * time so that its owner can replace it before anyone else stops honouring it; every verdict on a
+ * proof, ours or a peer's, still waits for the effective time.
+ */
+function isB64HashListed(revocationTagBase64: string) {
+  assertInitialFetchFromDBDone('isB64HashListed');
+
+  return cachedProRevocationListItems.some(m => m.revocationTagB64 === revocationTagBase64);
+}
+
+/**
  * When a listed-but-not-yet-effective revocation starts to bite, or null if the hash is not listed or
  * is already effective.
  *
@@ -134,6 +147,7 @@ export const ProRevocationCache = {
   setListItems,
   clear,
   isB64HashEffectivelyRevoked,
+  isB64HashListed,
   pendingRevocationMsForB64Hash,
   loadFromDbIfNeeded,
 };

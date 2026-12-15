@@ -23,6 +23,7 @@ import {
   UserConfigWrapperActions,
 } from '../../webworker/workers/browser/libsession/libsession_worker_userconfig_interface';
 import { ConvoHub } from '../../session/conversations';
+import { ProRevocationCache } from '../../session/revocation_list/pro_revocation_list';
 import { LibSessionUtil } from '../../session/utils/libsession/libsession_utils';
 import {
   handleTriggeredCTAs,
@@ -286,9 +287,17 @@ async function applyProofOutcome(
   if (response.status === 'ok') {
     const proProof = response.proof;
     const current = getCachedUserConfig().proConfig?.proProof;
-    // Upgrade guard: only replace the proof if it extends coverage (monotonic merge; same-period
-    // races round to the same expiry → byte-identical → no-op).
-    if (!current || proProof.expiryMs > current.expiryMs) {
+    // A proof whose revocation tag is on the revocation list is replaced by any proof that is not, even
+    // one that expires sooner. Coverage that fell is exactly what makes the backend revoke and reissue,
+    // so the replacement's expiry can be earlier than the revoked proof's, and refusing it would leave
+    // this device with nothing usable once the revocation takes effect.
+    const replacesListedProof =
+      !!current &&
+      ProRevocationCache.isB64HashListed(current.revocationTagB64) &&
+      !ProRevocationCache.isB64HashListed(proProof.revocationTagB64);
+    // Upgrade guard: otherwise only replace the proof if it extends coverage (monotonic merge;
+    // same-period races round to the same expiry → byte-identical → no-op).
+    if (!current || proProof.expiryMs > current.expiryMs || replacesListedProof) {
       const { proConfig, proAccessExpiry, proProfileBitset } = getCachedUserConfig();
       // First-ever proof: enable the pro badge feature.
       if (!proConfig && !proAccessExpiry && !proProfileBitset) {
@@ -374,7 +383,17 @@ async function applyProofOutcome(
         );
       }
       break;
-    case 'revoked':
+    case 'revoked': {
+      // A proof whose revocation is listed but not yet effective is kept until the effective time, so
+      // that a refusal to replace it costs no Pro before the backend means it to.
+      // handleOwnProofOnRevocationList arms a wake for that instant and clears the proof then.
+      const currentTag = getCachedUserConfig().proConfig?.proProof.revocationTagB64;
+      if (currentTag && ProRevocationCache.pendingRevocationMsForB64Hash(currentTag) !== null) {
+        window?.log?.info(
+          '[proProof] proof refused while ours is listed for revocation; keeping it until the revocation takes effect'
+        );
+        break;
+      }
       // Revocation kills even an unexpired proof, bypassing the downgrade guard. It says the proof is
       // void; it says nothing about the subscription. A revocation with `revoke_payments` false is a
       // rotation — the account stays paid and re-provable — and locally that is indistinguishable from
@@ -393,6 +412,7 @@ async function applyProofOutcome(
         proBackendDataActions.refreshGetProStatusFromProBackend({ immediate: true }) as any
       );
       break;
+    }
     default:
       // Unrecognized error_code: fail closed, non-destructively — treat as transient (no write/clear).
       window?.log?.warn(
@@ -851,6 +871,36 @@ function scheduleReconcileWake(atMs: number) {
     },
     clampTimeoutDelay(atMs - NetworkTime.now())
   );
+}
+
+/** The revocation tags this process has already asked the backend to replace a proof for. */
+const replacementRequestedForTags = new Set<string>();
+
+/**
+ * Requests a proof to replace our own proof whose revocation tag is on the revocation list, without
+ * clearing the listed proof first. Returns whether a request was sent.
+ *
+ * The renewal loop never asks on its own, because libsession's renewal target does not consider
+ * revocation and treats a listed but unexpired proof as covered. The listed proof stays in config until
+ * the replacement lands, so a subscriber the backend still covers keeps Pro throughout.
+ *
+ * Sent at most once per tag per process, and not within the covered spacing of the last proof request,
+ * which may already be the one that replaces it. A request skipped for spacing is sent by a later check
+ * that still finds the tag listed and not yet effective.
+ */
+export function requestReplacementForListedProof(revocationTagB64: string): boolean {
+  if (!getFeatureFlag('proAvailable') || replacementRequestedForTags.has(revocationTagB64)) {
+    return false;
+  }
+  const now = NetworkTime.now();
+  if (now - lastProofRequestAt < COVERED_MS) {
+    return false;
+  }
+  replacementRequestedForTags.add(revocationTagB64);
+  lastProofRequestAt = now;
+  window?.log?.info('[proProof] our proof is listed for revocation; requesting a replacement');
+  void requestAndApplyProof();
+  return true;
 }
 
 async function requestAndApplyProof(): Promise<void> {
