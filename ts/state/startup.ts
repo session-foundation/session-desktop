@@ -242,9 +242,11 @@ export const doAppStartUp = async () => {
         }
       });
     }
-    // we want to (try) to fetch from the revocation server before we process
-    // incoming messages, as some might have a pro proof that has been revoked
-    await UpdateProRevocationList.runOnStartup();
+    // The revocation list fetch is not awaited, so a slow or unreachable Pro backend cannot hold back
+    // message polling. Until the fetch lands, incoming proofs are checked against the stored list, which
+    // was loaded before startup. A proof revoked since that list was stored can therefore still grant Pro
+    // features to messages received in that interval.
+    void UpdateProRevocationList.runOnStartup();
     void getSwarmPollingInstance().start();
     // trigger a sync message if needed for our other devices
     void triggerSyncIfNeeded();

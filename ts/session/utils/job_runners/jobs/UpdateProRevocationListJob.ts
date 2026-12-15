@@ -259,7 +259,7 @@ async function backdateNextRunIfForced() {
 }
 
 /**
- * Run, and await the UpdateProRevocationListJob on startup.
+ * Runs the UpdateProRevocationListJob once at startup, outside the job runner, and resolves when it ends.
  * Note: this is only run if the nextRunAtMs is unset or is already passed.
  */
 async function runOnStartup() {
