@@ -18,6 +18,7 @@ import {
 } from '../../webworker/workers/browser/libsession/libsession_worker_userconfig_interface';
 import { NetworkTime } from '../../util/NetworkTime';
 import { currentUserProofIsValid } from './ProAccess';
+import { SignalService } from '../../protobuf';
 
 export type HexKeyPair = {
   pubKey: string;
@@ -221,4 +222,22 @@ export async function deriveCurrentProRotatingKey() {
  */
 export async function getProRotatingPrivateKeyHex(): Promise<string | null> {
   return getCachedUserConfig().proConfig?.rotatingPrivKeyHex || null;
+}
+
+/**
+ * Returns the rotating private key (hex) to sign an outgoing message with, or null when the message
+ * should go unsigned.
+ *
+ * `plaintext` must be the encoded `Content` that is about to be encrypted. A message is signed only when
+ * it carries a Pro proof, because the signature means nothing to a recipient without the proof to check
+ * it against. The decision is read from the bytes, rather than from the message object, because a 1:1
+ * message that is retried from the pending cache only has its bytes.
+ */
+export async function getProRotatingPrivateKeyHexForContent(
+  plaintext: Uint8Array
+): Promise<string | null> {
+  if (!SignalService.Content.decode(plaintext).proMessage?.proof) {
+    return null;
+  }
+  return getProRotatingPrivateKeyHex();
 }

@@ -1,7 +1,9 @@
+import { isEmpty } from 'lodash';
 import { SignalService } from '../../../protobuf';
 import type { OutgoingUserProfile } from '../../../types/message';
 import { OutgoingProMessageDetails } from '../../../types/message/OutgoingProMessageDetails';
 import { TTL_DEFAULT } from '../../constants';
+import { longOrNumberToBigInt } from '../../../types/Bigint';
 import { Message, type MessageParams, type WithOutgoingUserProfile } from './Message';
 import type {
   OutgoingProMessageDetailsOrProto,
@@ -61,8 +63,21 @@ export abstract class ContentMessageWithProfile extends ContentMessageNoProfile 
     return content;
   }
 
+  /**
+   * Returns the Pro proof and feature bitsets to include for this message, or null to include none.
+   *
+   * A message that carries our profile includes them whenever a bitset is set, so recipients can show our
+   * profile's Pro features. A message without a profile (a sync copy) includes them only when the message
+   * itself uses a Pro feature, because nothing else in it needs the proof.
+   */
   private proMessageProto(): SignalService.ProMessage | null {
-    return proMessageProtoFromDetailsOrProto(this.proMessageDetails);
+    const proMessage = proMessageProtoFromDetailsOrProto(this.proMessageDetails);
+    if (!proMessage) {
+      return null;
+    }
+    const carriesProfile = !isEmpty(this.lokiProfileProto().profile);
+    const usesMessageFeature = longOrNumberToBigInt(proMessage.messageBitset ?? 0) !== 0n;
+    return carriesProfile || usesMessageFeature ? proMessage : null;
   }
 
   /**
