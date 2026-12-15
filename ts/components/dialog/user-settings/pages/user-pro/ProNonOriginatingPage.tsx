@@ -775,7 +775,9 @@ export function ProNonOriginatingPage(modalState: {
 }) {
   const backAction = useUserSettingsBackAction(modalState);
   const closeAction = useUserSettingsCloseAction(modalState);
-  const { data } = useProBackendProStatusLocal();
+  // Called directly rather than through `useProBackendProStatusLocal`: here the React compiler reads the alias
+  // as a hook passed around as a value and refuses to compile this component, which fails `build-compile`.
+  const { data } = useProBackendProStatus();
   const variant = nonOriginatingVariantForProvider(modalState.nonOriginatingVariant, data.provider);
 
   return (
