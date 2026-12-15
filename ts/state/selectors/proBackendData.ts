@@ -192,10 +192,12 @@ export type ProcessedProStatus = {
  */
 function displayStatusSeedFromLocalState(): ProStatus {
   let proAccessExpiry: number | null = null;
+  let proGracePeriodMs = 0;
   let proofExpiryMs: number | null = null;
   try {
     const cached = getCachedUserConfig();
     proAccessExpiry = cached.proAccessExpiry ?? null;
+    proGracePeriodMs = cached.proGracePeriod ?? 0;
     proofExpiryMs = cached.proConfig?.proProof.expiryMs ?? null;
   } catch {
     // user config not initialised yet (e.g. pre-login): nothing to place on a timeline.
@@ -206,11 +208,12 @@ function displayStatusSeedFromLocalState(): ProStatus {
   // never was at any single moment.
   const now = NetworkTime.now();
 
-  // E is the PAYMENT-DUE instant, not the end of coverage — that runs to E + G, and G only ever
-  // arrives on a response. Being past E therefore means "renewal due", not "lapsed", which is why this
-  // seeds a status and leaves the dates to the fetch that follows.
+  // E is the PAYMENT-DUE instant, not the end of coverage. Coverage runs to E + G, and the backend
+  // reports Active until then, so an account inside the grace window `[E, E + G)` is still active
+  // here. G is synced beside E and is 0 when the subscription is not auto-renewing, which makes coverage
+  // end at E for those accounts.
   if (proAccessExpiry) {
-    return now < proAccessExpiry ? ProStatus.Active : ProStatus.Expired;
+    return now < proAccessExpiry + proGracePeriodMs ? ProStatus.Active : ProStatus.Expired;
   }
 
   // The proof's EXPIRY alone, deliberately — not whether it is usable. Revocation withdraws what this
