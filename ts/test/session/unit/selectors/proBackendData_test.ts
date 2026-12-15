@@ -99,3 +99,46 @@ describe('getProBackendProStatus auto-renewing flag from synced config', () => {
     expect(getProBackendProStatus(stateWithoutResponse).data.autoRenewFromConfig).to.eq(true);
   });
 });
+
+describe('getProBackendProStatus refund window on a cold launch', () => {
+  beforeEach(() => {
+    Sinon.stub(NetworkTime, 'now').returns(now);
+    Sinon.stub(UserConfigInterface, 'getCachedUserConfig').returns({
+      proAccessExpiry: now + DURATION.DAYS,
+      proGracePeriod: 0,
+      proAutoRenewing: true,
+      proConfig: null,
+      refundRequested: null,
+    } as unknown as ReturnType<typeof UserConfigInterface.getCachedUserConfig>);
+  });
+
+  afterEach(() => {
+    Sinon.restore();
+  });
+
+  // The response saved by an earlier run, as `putProStatusInStorage` writes it, without the plan, which
+  // would need the locale to format.
+  function storeResponseWithRefundWindowUntil(platformRefundExpiryTsMs: number) {
+    Sinon.stub(Storage, 'get').returns({
+      userStatus: ProStatus.Active,
+      latestPayment: {
+        paymentProvider: 'app_store',
+        platformRefundExpiryTsMs,
+      },
+    } as any);
+  }
+
+  it('reads an open refund window from the stored payment before any response', () => {
+    storeResponseWithRefundWindowUntil(now + DURATION.DAYS);
+    const { data } = getProBackendProStatus(stateWithoutResponse);
+    expect(data.provider).to.eq('app_store');
+    expect(data.isPlatformRefundAvailable).to.eq(true);
+  });
+
+  it('reads a closed refund window from the stored payment before any response', () => {
+    storeResponseWithRefundWindowUntil(now - DURATION.HOURS);
+    expect(getProBackendProStatus(stateWithoutResponse).data.isPlatformRefundAvailable).to.eq(
+      false
+    );
+  });
+});
