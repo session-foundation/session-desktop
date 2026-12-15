@@ -417,7 +417,7 @@ export function useProBackendRefetch() {
   };
 
   const refetch = (args: WithCallerContext & WithImmediate = {}) => {
-    if (details.isError || mockFail) {
+    if (mockFail) {
       void mockRefetchFail();
       return;
     }
