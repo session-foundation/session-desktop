@@ -347,3 +347,129 @@ describe('rate_limited proof requests', () => {
     expect(ProBackendData.requestReplacementForListedProof(`${ourTag}-rate-limited`)).to.eq(false);
   });
 });
+
+describe('retrying the replacement of our listed proof', () => {
+  let generateProProof: Sinon.SinonStub;
+  let pendingMs: Sinon.SinonStub;
+  let clock: Sinon.SinonFakeTimers;
+  let heldConfig: Sinon.SinonStub;
+  let tag: string;
+  let testIndex = 0;
+
+  const ok = () => ({
+    status: 'ok',
+    errorCode: null,
+    error: null,
+    proof: { revocationTagB64: replacementTag, expiryMs: now + 5 * DURATION.DAYS },
+    accountExpiryMs: null,
+    accountAutoRenewing: false,
+    accountGracePeriodMs: 0,
+  });
+
+  function holdProofWithTag(revocationTagB64: string) {
+    heldConfig.returns({
+      proConfig: {
+        rotatingPrivKeyHex: '12'.repeat(64),
+        proProof: { revocationTagB64, expiryMs: now + 20 * DURATION.DAYS },
+      },
+      proAccessExpiry: now + 30 * DURATION.DAYS,
+      proProfileBitset: 0n,
+    } as unknown as ReturnType<typeof UserConfigInterface.getCachedUserConfig>);
+  }
+
+  async function settle() {
+    for (let i = 0; i < 20; i++) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise(resolve => {
+        setImmediate(resolve);
+      });
+    }
+  }
+
+  // Network time is stubbed separately from the fake timers, so both move together here.
+  async function advance(ms: number) {
+    now += ms;
+    await clock.tickAsync(ms);
+    await settle();
+  }
+
+  beforeEach(() => {
+    stubCommon();
+    testIndex += 1;
+    // The set of tags already being replaced lasts for the whole mocha process, so each test uses its own.
+    tag = `${ourTag}-retry-${testIndex}`;
+    clock = Sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    Sinon.stub(UserUtils, 'getProMasterKeyHex').resolves('ab'.repeat(64));
+    Sinon.stub(UserUtils, 'deriveCurrentProRotatingKey').resolves({
+      rotatingSeedHex: '00',
+      rotatingPrivKeyHex: 'ef'.repeat(64),
+    } as any);
+    generateProProof = Sinon.stub(ProBackendAPI, 'generateProProof').resolves(null as any);
+    Sinon.stub(UserConfigWrapperActions, 'getProRenewalTarget').resolves(null);
+    Sinon.stub(UserConfigWrapperActions, 'setProConfig').resolves();
+    Sinon.stub(UserConfigWrapperActions, 'removeProConfig').resolves();
+    Sinon.stub(UserConfigWrapperActions, 'setProAccessExpiry').resolves();
+    Sinon.stub(UserConfigWrapperActions, 'setProAutoRenewing').resolves();
+    Sinon.stub(UserConfigWrapperActions, 'setProGracePeriod').resolves();
+    Sinon.stub(ProRevocationCache, 'isB64HashListed').callsFake((t: string) => t === tag);
+    pendingMs = Sinon.stub(ProRevocationCache, 'pendingRevocationMsForB64Hash').returns(
+      now + DURATION.DAYS
+    );
+    heldConfig = Sinon.stub(UserConfigInterface, 'getCachedUserConfig');
+    holdProofWithTag(tag);
+  });
+
+  afterEach(() => {
+    clock.restore();
+    Sinon.restore();
+  });
+
+  it('retries a failed request on the rate_limited schedule until the proof is replaced', async () => {
+    expect(ProBackendData.requestReplacementForListedProof(tag)).to.eq(true);
+    await settle();
+    expect(generateProProof.callCount).to.eq(1);
+
+    await advance(59 * DURATION.SECONDS);
+    expect(generateProProof.callCount).to.eq(1);
+    await advance(DURATION.SECONDS);
+    expect(generateProProof.callCount).to.eq(2);
+
+    await advance(60 * DURATION.SECONDS);
+    expect(generateProProof.callCount).to.eq(3);
+
+    // The third failure waits 300 s. The proof is replaced in the meantime, so nothing more is sent.
+    await advance(299 * DURATION.SECONDS);
+    expect(generateProProof.callCount).to.eq(3);
+    holdProofWithTag(replacementTag);
+    await advance(DURATION.HOURS);
+    expect(generateProProof.callCount).to.eq(3);
+  });
+
+  it('stops retrying once the revocation takes effect', async () => {
+    ProBackendData.requestReplacementForListedProof(tag);
+    await settle();
+
+    pendingMs.returns(null);
+    await advance(DURATION.HOURS);
+    expect(generateProProof.callCount).to.eq(1);
+  });
+
+  it('does not retry after the backend refuses the replacement', async () => {
+    generateProProof.resolves({ status: 'fail', errorCode: 'revoked', error: 'revoked' });
+
+    ProBackendData.requestReplacementForListedProof(tag);
+    await settle();
+    await advance(DURATION.HOURS);
+    expect(generateProProof.callCount).to.eq(1);
+  });
+
+  it('sends a request held back by the request spacing once the spacing allows it', async () => {
+    generateProProof.resolves(ok());
+    expect(ProBackendData.requestReplacementForListedProof(`${tag}-first`)).to.eq(true);
+    await settle();
+
+    expect(ProBackendData.requestReplacementForListedProof(tag)).to.eq(false);
+    await advance(60 * DURATION.SECONDS);
+    expect(generateProProof.callCount).to.eq(2);
+  });
+});

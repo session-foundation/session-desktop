@@ -276,13 +276,18 @@ export async function persistProConfigWrite(): Promise<void> {
   }
 }
 
+/**
+ * Applies one generate_pro_proof answer and returns true when the request failed transiently, which means
+ * a later retry may succeed. That is the case when there was no response, when the backend answered
+ * `rate_limited`, or when it sent an error code this client does not recognise.
+ */
 async function applyProofOutcome(
   response: Awaited<ReturnType<typeof ProBackendAPI.generateProProof>>,
   rotatingSeedHex: string
-): Promise<void> {
+): Promise<boolean> {
   if (!response) {
     // network/transient: nothing to write
-    return;
+    return true;
   }
   if (response.status === 'ok') {
     resetRateLimitedBackoff();
@@ -327,9 +332,10 @@ async function applyProofOutcome(
     await writeProAutoRenewingToConfig(response.accountAutoRenewing);
     await UserConfigWrapperActions.setProGracePeriod(response.accountGracePeriodMs);
     await persistProConfigWrite();
-    return;
+    return false;
   }
   // Non-ok: the machine slug (error_code) decides.
+  let failedTransiently = false;
   switch (response.errorCode) {
     case 'subscription_expired':
       // Lapsed, so not entitled. The three account values this response carries are recorded rather
@@ -421,14 +427,17 @@ async function applyProofOutcome(
       window?.log?.warn(
         `[proProof] proof request rate limited; retrying in ${recordRateLimitedRefusal() / DURATION.SECONDS}s`
       );
+      failedTransiently = true;
       break;
     default:
       // Unrecognized error_code: fail closed, non-destructively — treat as transient (no write/clear).
       window?.log?.warn(
         `[proProof] unrecognized generate_pro_proof error_code: ${response.errorCode}`
       );
+      failedTransiently = true;
       break;
   }
+  return failedTransiently;
 }
 
 async function handleClearProProof() {
@@ -922,8 +931,29 @@ function scheduleReconcileWake(atMs: number) {
   );
 }
 
-/** The revocation tags this process has already asked the backend to replace a proof for. */
+/**
+ * The revocation tags this process has started replacing a proof for. A tag stays here for the rest of
+ * the process, so only one chain of attempts ever runs for it.
+ */
 const replacementRequestedForTags = new Set<string>();
+
+/** Returns the earliest time the request spacing and any `rate_limited` backoff allow a proof request. */
+function nextProofRequestAllowedAtMs(): number {
+  return Math.max(lastProofRequestAt + COVERED_MS, rateLimitedRetryAtMs);
+}
+
+/**
+ * Returns true while our stored proof still carries `revocationTagB64` and its revocation has not yet
+ * taken effect. Once the proof is replaced, or the effective time passes and the proof is cleared, no
+ * further replacement is needed.
+ */
+function replacementStillNeeded(revocationTagB64: string): boolean {
+  return (
+    getFeatureFlag('proAvailable') &&
+    getCachedUserConfig().proConfig?.proProof.revocationTagB64 === revocationTagB64 &&
+    ProRevocationCache.pendingRevocationMsForB64Hash(revocationTagB64) !== null
+  );
+}
 
 /**
  * Requests a proof to replace our own proof whose revocation tag is on the revocation list, without
@@ -933,33 +963,69 @@ const replacementRequestedForTags = new Set<string>();
  * revocation and treats a listed but unexpired proof as covered. The listed proof stays in config until
  * the replacement lands, so a subscriber the backend still covers keeps Pro throughout.
  *
- * Sent at most once per tag per process, not within the covered spacing of the last proof request,
- * which may already be the one that replaces it, and not during a `rate_limited` backoff. A request
- * skipped for either reason is sent by a later check that still finds the tag listed and not yet
- * effective.
+ * One chain of attempts runs per tag per process. A request is not sent within the covered spacing of
+ * the last proof request, which may already be the one that replaces it, or during a `rate_limited`
+ * backoff; a wake is armed for when they allow it instead. A request that fails transiently is retried on
+ * the `rate_limited` schedule. The chain stops once the proof is replaced or the revocation takes effect,
+ * at which point handleOwnProofOnRevocationList clears the proof.
  */
 export function requestReplacementForListedProof(revocationTagB64: string): boolean {
   if (!getFeatureFlag('proAvailable') || replacementRequestedForTags.has(revocationTagB64)) {
     return false;
   }
+  replacementRequestedForTags.add(revocationTagB64);
+  return attemptReplacement(revocationTagB64, 0);
+}
+
+/**
+ * Sends a replacement request now if the spacing and backoff allow it, or arms a wake for when they do.
+ * Returns whether a request was sent. `failures` counts the transient failures of this chain so far.
+ */
+function attemptReplacement(revocationTagB64: string, failures: number): boolean {
   const now = NetworkTime.now();
-  if (now - lastProofRequestAt < COVERED_MS || rateLimitedUntilMs(now) !== null) {
+  const allowedAtMs = nextProofRequestAllowedAtMs();
+  if (now < allowedAtMs) {
+    scheduleReplacementAttempt(revocationTagB64, failures, allowedAtMs);
     return false;
   }
-  replacementRequestedForTags.add(revocationTagB64);
   lastProofRequestAt = now;
   window?.log?.info('[proProof] our proof is listed for revocation; requesting a replacement');
-  void requestAndApplyProof();
+  void requestReplacementAndRetryOnFailure(revocationTagB64, failures);
   return true;
 }
 
-async function requestAndApplyProof(): Promise<void> {
+async function requestReplacementAndRetryOnFailure(revocationTagB64: string, failures: number) {
+  if (!(await requestAndApplyProof())) {
+    return;
+  }
+  const nextFailures = failures + 1;
+  scheduleReplacementAttempt(
+    revocationTagB64,
+    nextFailures,
+    NetworkTime.now() + rateLimitedRetryDelayMs(nextFailures)
+  );
+}
+
+function scheduleReplacementAttempt(revocationTagB64: string, failures: number, atMs: number) {
+  setTimeout(
+    () => {
+      if (replacementStillNeeded(revocationTagB64)) {
+        attemptReplacement(revocationTagB64, failures);
+      }
+    },
+    clampTimeoutDelay(atMs - NetworkTime.now())
+  );
+}
+
+/** Requests a proof and applies the answer. Returns true when the request failed transiently. */
+async function requestAndApplyProof(): Promise<boolean> {
+  let failedTransiently = true;
   try {
     const masterPrivKeyHex = await getProMasterKeyHex();
     // Deterministic rotating key for now; libsession owns the rotation schedule.
     const { rotatingSeedHex, rotatingPrivKeyHex } = await UserUtils.deriveCurrentProRotatingKey();
     const response = await ProBackendAPI.generateProProof({ masterPrivKeyHex, rotatingPrivKeyHex });
-    await applyProofOutcome(response, rotatingSeedHex);
+    failedTransiently = await applyProofOutcome(response, rotatingSeedHex);
     // Reflect any proof/status change in the UI without a restart.
     ConvoHub.use().get(UserUtils.getOurPubKeyStrFromCache())?.triggerUIRefresh();
   } catch (e) {
@@ -968,6 +1034,7 @@ async function requestAndApplyProof(): Promise<void> {
   }
   // Re-derive from fresh config: success -> far-future target; failure -> backed-off retry.
   void reconcileProProof();
+  return failedTransiently;
 }
 
 /**
