@@ -90,7 +90,7 @@ describe('Outgoing Pro data', () => {
 
     beforeEach(() => {
       Sinon.stub(UserConfigInterface, 'getCachedUserConfig').returns({
-        proConfig: { rotatingPrivKeyHex, proProof: {} },
+        proConfig: { rotatingPrivKeyHex, proProof: { rotatingPubkeyHex: '00'.repeat(32) } },
       } as unknown as ReturnType<typeof UserConfigInterface.getCachedUserConfig>);
     });
 
