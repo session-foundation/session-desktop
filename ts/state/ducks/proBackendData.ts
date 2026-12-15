@@ -285,6 +285,7 @@ async function applyProofOutcome(
     return;
   }
   if (response.status === 'ok') {
+    resetRateLimitedBackoff();
     const proProof = response.proof;
     const current = getCachedUserConfig().proConfig?.proProof;
     // A proof whose revocation tag is on the revocation list is replaced by any proof that is not, even
@@ -413,6 +414,14 @@ async function applyProofOutcome(
       );
       break;
     }
+    case 'rate_limited':
+      // The backend has issued this account too many proofs in its current window. The entitlement is
+      // intact, so the current proof is kept, and requests wait out a growing backoff instead of
+      // retrying at the usual spacing.
+      window?.log?.warn(
+        `[proProof] proof request rate limited; retrying in ${recordRateLimitedRefusal() / DURATION.SECONDS}s`
+      );
+      break;
     default:
       // Unrecognized error_code: fail closed, non-destructively — treat as transient (no write/clear).
       window?.log?.warn(
@@ -859,6 +868,46 @@ let reconcileWakeId: ReturnType<typeof setTimeout> | null = null;
 let lastProofRequestAt = -Infinity;
 let darkAttempt = 0;
 
+/**
+ * The waits after successive `rate_limited` refusals of a proof request. The last one repeats.
+ *
+ * The backoff is kept in memory only, so a restart begins again at the first step. A client can then
+ * never end up in a state where it stops asking for a proof.
+ */
+const RATE_LIMITED_RETRY_MS = [60, 60, 300, 600, 3600].map(seconds => seconds * DURATION.SECONDS);
+let rateLimitedRefusals = 0;
+let rateLimitedRetryAtMs = -Infinity;
+
+/**
+ * Returns how long to wait before the next proof request after `refusals` consecutive `rate_limited`
+ * answers.
+ */
+export function rateLimitedRetryDelayMs(refusals: number): number {
+  const step = Math.min(Math.max(refusals, 1), RATE_LIMITED_RETRY_MS.length) - 1;
+  return RATE_LIMITED_RETRY_MS[step];
+}
+
+/** Records a `rate_limited` answer and returns how long the next proof request must wait. */
+function recordRateLimitedRefusal(): number {
+  rateLimitedRefusals += 1;
+  const delayMs = rateLimitedRetryDelayMs(rateLimitedRefusals);
+  rateLimitedRetryAtMs = NetworkTime.now() + delayMs;
+  return delayMs;
+}
+
+function resetRateLimitedBackoff() {
+  rateLimitedRefusals = 0;
+  rateLimitedRetryAtMs = -Infinity;
+}
+
+/**
+ * Returns when a proof request may next be sent after a `rate_limited` answer, or null if one may be sent
+ * now.
+ */
+function rateLimitedUntilMs(now: number): number | null {
+  return now < rateLimitedRetryAtMs ? rateLimitedRetryAtMs : null;
+}
+
 function scheduleReconcileWake(atMs: number) {
   if (reconcileWakeId) {
     clearTimeout(reconcileWakeId);
@@ -884,16 +933,17 @@ const replacementRequestedForTags = new Set<string>();
  * revocation and treats a listed but unexpired proof as covered. The listed proof stays in config until
  * the replacement lands, so a subscriber the backend still covers keeps Pro throughout.
  *
- * Sent at most once per tag per process, and not within the covered spacing of the last proof request,
- * which may already be the one that replaces it. A request skipped for spacing is sent by a later check
- * that still finds the tag listed and not yet effective.
+ * Sent at most once per tag per process, not within the covered spacing of the last proof request,
+ * which may already be the one that replaces it, and not during a `rate_limited` backoff. A request
+ * skipped for either reason is sent by a later check that still finds the tag listed and not yet
+ * effective.
  */
 export function requestReplacementForListedProof(revocationTagB64: string): boolean {
   if (!getFeatureFlag('proAvailable') || replacementRequestedForTags.has(revocationTagB64)) {
     return false;
   }
   const now = NetworkTime.now();
-  if (now - lastProofRequestAt < COVERED_MS) {
+  if (now - lastProofRequestAt < COVERED_MS || rateLimitedUntilMs(now) !== null) {
     return false;
   }
   replacementRequestedForTags.add(revocationTagB64);
@@ -949,6 +999,11 @@ export async function reconcileProProof(): Promise<void> {
     return;
   }
   // Due.
+  const rateLimitedUntil = rateLimitedUntilMs(now);
+  if (rateLimitedUntil !== null) {
+    scheduleReconcileWake(rateLimitedUntil);
+    return;
+  }
   const covered = haveValidProof();
   if (covered) {
     darkAttempt = 0;

@@ -230,3 +230,120 @@ describe('replacing our listed proof', () => {
     expect(removeProConfig.callCount).to.eq(1);
   });
 });
+
+describe('rateLimitedRetryDelayMs', () => {
+  it('waits 60, 60, 300 and 600 seconds, then 3600 seconds for every later refusal', () => {
+    const delaysS = [1, 2, 3, 4, 5, 6, 20].map(
+      refusals => ProBackendData.rateLimitedRetryDelayMs(refusals) / DURATION.SECONDS
+    );
+    expect(delaysS).to.deep.eq([60, 60, 300, 600, 3600, 3600, 3600]);
+  });
+});
+
+describe('rate_limited proof requests', () => {
+  let generateProProof: Sinon.SinonStub;
+  let setProConfig: Sinon.SinonStub;
+  let removeProConfig: Sinon.SinonStub;
+  let clock: Sinon.SinonFakeTimers;
+
+  const rateLimited = { status: 'fail', errorCode: 'rate_limited', error: 'rate limited' };
+  const ok = () => ({
+    status: 'ok',
+    errorCode: null,
+    error: null,
+    proof: { revocationTagB64: ourTag, expiryMs: now + 20 * DURATION.DAYS },
+    accountExpiryMs: null,
+    accountAutoRenewing: false,
+    accountGracePeriodMs: 0,
+  });
+
+  // Runs the renewal loop once, with the renewal target always due, and lets any request it sends finish.
+  // Returns whether a request was sent.
+  async function reconcile() {
+    const requestsBefore = generateProProof.callCount;
+    await ProBackendData.reconcileProProof();
+    for (let i = 0; i < 20; i++) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise(resolve => {
+        setImmediate(resolve);
+      });
+    }
+    return generateProProof.callCount > requestsBefore;
+  }
+
+  beforeEach(() => {
+    stubCommon();
+    clock = Sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    Sinon.stub(UserUtils, 'getProMasterKeyHex').resolves('ab'.repeat(64));
+    Sinon.stub(UserUtils, 'deriveCurrentProRotatingKey').resolves({
+      rotatingSeedHex: '00',
+      rotatingPrivKeyHex: 'ef'.repeat(64),
+    } as any);
+    generateProProof = Sinon.stub(ProBackendAPI, 'generateProProof').resolves(rateLimited as any);
+    Sinon.stub(UserConfigWrapperActions, 'getProRenewalTarget').callsFake(async () => now - 1);
+    setProConfig = Sinon.stub(UserConfigWrapperActions, 'setProConfig').resolves();
+    removeProConfig = Sinon.stub(UserConfigWrapperActions, 'removeProConfig').resolves();
+    Sinon.stub(UserConfigWrapperActions, 'setProAccessExpiry').resolves();
+    Sinon.stub(UserConfigWrapperActions, 'setProAutoRenewing').resolves();
+    Sinon.stub(UserConfigWrapperActions, 'setProGracePeriod').resolves();
+    Sinon.stub(ProRevocationCache, 'isB64HashListed').returns(false);
+    Sinon.stub(ProRevocationCache, 'pendingRevocationMsForB64Hash').returns(null);
+    holdProof({ revocationTagB64: ourTag, expiryMs: now + 20 * DURATION.DAYS });
+  });
+
+  afterEach(async () => {
+    // The backoff is module state that lasts for the whole mocha process, and a success is what ends it.
+    now += 2 * DURATION.HOURS;
+    generateProProof.resolves(ok());
+    await reconcile();
+    clock.restore();
+    Sinon.restore();
+  });
+
+  it('keeps the proof and backs off 60, 60, 300, 600 and then 3600 seconds', async () => {
+    expect(await reconcile()).to.eq(true);
+    expect(removeProConfig.callCount).to.eq(0);
+    expect(setProConfig.callCount).to.eq(0);
+
+    for (const waitS of [60, 60, 300, 600, 3600, 3600]) {
+      now += (waitS - 1) * DURATION.SECONDS;
+      // eslint-disable-next-line no-await-in-loop
+      expect(await reconcile(), `held back before ${waitS}s`).to.eq(false);
+      now += DURATION.SECONDS;
+      // eslint-disable-next-line no-await-in-loop
+      expect(await reconcile(), `sent after ${waitS}s`).to.eq(true);
+    }
+    expect(removeProConfig.callCount).to.eq(0);
+  });
+
+  it('starts the backoff again after a successful proof', async () => {
+    await reconcile();
+    for (const waitS of [60, 60]) {
+      now += waitS * DURATION.SECONDS;
+      // eslint-disable-next-line no-await-in-loop
+      await reconcile();
+    }
+    // Three refusals, so the next wait is 300 s. A success then resets it.
+    now += 300 * DURATION.SECONDS;
+    generateProProof.resolves(ok());
+    expect(await reconcile()).to.eq(true);
+
+    generateProProof.resolves(rateLimited);
+    now += 60 * DURATION.SECONDS;
+    expect(await reconcile()).to.eq(true);
+    now += 60 * DURATION.SECONDS;
+    expect(await reconcile()).to.eq(true);
+  });
+
+  it('holds back a replacement request during the backoff', async () => {
+    await reconcile();
+    for (const waitS of [60, 60]) {
+      now += waitS * DURATION.SECONDS;
+      // eslint-disable-next-line no-await-in-loop
+      await reconcile();
+    }
+    // Past the 60 s request spacing, but inside the 300 s backoff.
+    now += 120 * DURATION.SECONDS;
+    expect(ProBackendData.requestReplacementForListedProof(`${ourTag}-rate-limited`)).to.eq(false);
+  });
+});
