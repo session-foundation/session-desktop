@@ -76,7 +76,7 @@ import { formatNumber } from '../../../../../util/i18n/formatting/generics';
 import { NetworkTime } from '../../../../../util/NetworkTime';
 import { DURATION } from '../../../../../session/constants';
 import { proBackendDataActions } from '../../../../../state/ducks/proBackendData';
-import { isStfGrant } from './stfGrant';
+import { manageRowTapResult, showsCancelRow } from './manageProRows';
 
 type ProSettingsModalState = {
   fromCTA?: boolean;
@@ -894,13 +894,15 @@ function ManageProCurrentAccess({ state }: SectionProps) {
     return null;
   }
 
-  // The page behind each row names the store the plan was bought from, which only a status response
-  // tells us, whether from this run or stored from an earlier one. Until one has landed, a tap shows the
-  // dialog the Update row shows in the same state, rather than a page with blank store names.
   const openPage = (nonOriginatingVariant: 'cancel' | 'refund') => {
-    if (!data.provider) {
+    const result = manageRowTapResult({
+      row: nonOriginatingVariant,
+      provider: data.provider,
+      isError,
+    });
+    if (result !== 'page') {
       dispatch(
-        isError
+        result === 'errorDialog'
           ? updateLocalizedPopupDialog({
               title: { token: 'proAccessError' },
               description: { token: 'proAccessNetworkLoadError' },
@@ -930,7 +932,11 @@ function ManageProCurrentAccess({ state }: SectionProps) {
         dataTestId="pro-settings-manage-header"
       />
       <PanelButtonGroup>
-        {data.autoRenewFromConfig && !isStfGrant(data.provider) ? (
+        {showsCancelRow({
+          hasPro: userHasPro,
+          autoRenewing: data.autoRenewFromConfig,
+          isProcessingRefund: data.isProcessingRefund,
+        }) ? (
           <PanelIconButton
             text={{ token: 'cancelAccess' }}
             dataTestId="cancel-pro-button"
