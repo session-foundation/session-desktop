@@ -152,8 +152,7 @@ async function createProBackendFetchAsyncThunk<K extends keyof ProBackendDataPay
 
     const response = await getter();
     if (!response) {
-      // null == transport failure (or a non-200 the glue swallowed); the selector falls back to the
-      // last details persisted in storage, so surfacing this as a hard error is fine.
+      // null == transport failure (or a non-200 the glue swallowed).
       throw new Error('Data fetch failed');
     }
 
@@ -180,14 +179,17 @@ async function createProBackendFetchAsyncThunk<K extends keyof ProBackendDataPay
     };
   } catch (e) {
     window?.log?.error(e);
+    // A failed fetch keeps the last known-good status and the time it was confirmed, as an error
+    // response does above. Resetting `lastFetchedMs` to 0 would also read as "never fetched this
+    // process", which exempts every later trigger from the status floor for the rest of an outage.
     result = {
-      data: null,
+      data: initialState.data,
       error: e.message,
       isError: true,
       isFetching: false,
       isLoading: false,
       isEnabled: true,
-      lastFetchedMs: 0,
+      lastFetchedMs: initialState.lastFetchedMs,
     };
   }
 
@@ -919,8 +921,13 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
       getter: () => ProBackendAPI.getProStatus(args),
       payloadCreator,
       callback: async state => {
-        if (state.data) {
-          switch (state.data.userStatus) {
+        // A failed fetch keeps the previous response in `data` so the screens can still show the last
+        // known status, but nothing below may act on it. Writing it back into synced config would put an
+        // older access expiry, grace period and renewing flag over newer values that another device or a
+        // proof response wrote since, and the write would reach every device.
+        const response = state.isError ? null : state.data;
+        if (response) {
+          switch (response.userStatus) {
             case ProStatus.Active:
               window.log.debug(`[handleBackendProStatusChange] ProStatus.Active`);
               // Keep the cached access expiry fresh from the account horizon (catches a
@@ -934,15 +941,15 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
               // ACCOUNT-level `gracePeriodDurationMs` at the response root — not `latestPayment`'s
               // field of the same name, which is one store's raw declaration and is not gated on
               // auto-renewal.
-              await UserConfigWrapperActions.setProAccessExpiry(state.data.expiryMs);
-              await writeProAutoRenewingToConfig(state.data.autoRenewing);
-              await UserConfigWrapperActions.setProGracePeriod(state.data.gracePeriodDurationMs);
+              await UserConfigWrapperActions.setProAccessExpiry(response.expiryMs);
+              await writeProAutoRenewingToConfig(response.autoRenewing);
+              await UserConfigWrapperActions.setProGracePeriod(response.gracePeriodDurationMs);
               await persistProConfigWrite();
               break;
 
             case ProStatus.Never:
             case ProStatus.Expired:
-              window.log.debug(`[handleBackendProStatusChange] ProStatus.${state.data.userStatus}`);
+              window.log.debug(`[handleBackendProStatusChange] ProStatus.${response.userStatus}`);
               // No/ended entitlement. Clear — but never wipe a currently-valid proof (a stale status
               // read vs a fresh proof another device just landed); the proof lifecycle is otherwise
               // the reconcile loop's.
@@ -959,7 +966,7 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
               // the proof's own signature + expiry (hasValidCurrentProProof), and the backend simply
               // won't refresh it (or will revoke it) if the account has genuinely lapsed.
               window.log.warn(
-                `[handleBackendProStatusChange] unknown pro userStatus: ${state.data.userStatus}; leaving proof untouched`
+                `[handleBackendProStatusChange] unknown pro userStatus: ${response.userStatus}; leaving proof untouched`
               );
               break;
           }
@@ -967,10 +974,10 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
           // raw fetched response, so without them a mocked expiry or status never reaches the code
           // that arms the CTAs and neither expiry CTA is reachable from a test.
           await handleExpiryCTAs(
-            mockedProExpiryMs() ?? state.data.expiryMs,
-            state.data.gracePeriodDurationMs,
-            proAutoRenewWithMock(state.data.autoRenewing),
-            proStatusWithMock(state.data.userStatus)
+            mockedProExpiryMs() ?? response.expiryMs,
+            response.gracePeriodDurationMs,
+            proAutoRenewWithMock(response.autoRenewing),
+            proStatusWithMock(response.userStatus)
           );
           markProStatusConfirmedThisRun();
           // on the first fetch of our pro status after a restart, we want to show the CTAs if needed
@@ -980,8 +987,8 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
           firstFetchProStatusHappened = true;
         }
 
-        if (state.data) {
-          await putProStatusInStorage(state.data);
+        if (response) {
+          await putProStatusInStorage(response);
           // The access expiry may have moved, so re-aim #6 at the new horizon.
           void scheduleUserExpiryStatusWake();
         }
@@ -990,7 +997,7 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
         // A get_pro_status fetch may have changed config (E / prepaid / status) — re-run the proof
         // renewal loop against the fresh state.
         //
-        // ⚠️ MUST stay outside the `if (state.data)` guards above — it runs on a FAILED fetch too, and
+        // ⚠️ MUST stay outside the `if (response)` guards above — it runs on a FAILED fetch too, and
         // that is load-bearing. The status floor is armed on *attempt*, so if a failure returned here
         // without reconciling, every trigger for the next 60s would be floored and skip its reconcile
         // as well; and when the proof loop is dormant (`pro_renewal_target` null) it has no wake of its
@@ -1001,7 +1008,8 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
       },
       contextHandler: async state => {
         if (context === 'recover') {
-          if (state.data?.userStatus === ProStatus.Active) {
+          // Only a fresh response can confirm a recovery; a failed fetch still holds the previous one.
+          if (!state.isError && state.data?.userStatus === ProStatus.Active) {
             payloadCreator.dispatch(
               updateLocalizedPopupDialog({
                 title: { token: 'proAccessRestored' },
