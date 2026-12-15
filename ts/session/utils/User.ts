@@ -181,7 +181,7 @@ export async function getOutgoingProMessageDetails({
  */
 export async function getProMasterKeyHex() {
   const item = await Data.getItemById(SettingsKey.proMasterKeyHex);
-  if (!item?.value && isString(item?.value) && item.value.length) {
+  if (isString(item?.value) && item.value.length) {
     return item.value;
   }
   const seedHex = to_hex(await UserUtils.getUserEd25519Seed());
@@ -213,15 +213,12 @@ export async function deriveCurrentProRotatingKey() {
 }
 
 /**
- * The rotating private key (hex) that the current persisted proof authorizes — used to sign Pro
- * messages. Falls back to the deterministic key for the current period when there is no persisted
- * proof yet.
+ * Returns the rotating private key (hex) that the current persisted proof authorizes, used to sign Pro
+ * messages, or null when no proof is stored.
+ *
+ * Without a proof there is nothing for a recipient to check a signature against, so a message is sent
+ * unsigned rather than signed with a key no proof vouches for.
  */
-export async function getProRotatingPrivateKeyHex() {
-  const proConfig = getCachedUserConfig().proConfig;
-  if (proConfig?.rotatingPrivKeyHex) {
-    return proConfig.rotatingPrivKeyHex;
-  }
-  const { rotatingPrivKeyHex } = await deriveCurrentProRotatingKey();
-  return rotatingPrivKeyHex;
+export async function getProRotatingPrivateKeyHex(): Promise<string | null> {
+  return getCachedUserConfig().proConfig?.rotatingPrivKeyHex || null;
 }
