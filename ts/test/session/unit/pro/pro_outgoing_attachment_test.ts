@@ -89,14 +89,20 @@ describe('Outgoing Pro data', () => {
   describe('sync copy', () => {
     const ourPubkey = `05${'00'.repeat(32)}`;
 
-    function syncCopy(userProfile: OutgoingUserProfile | null) {
+    function syncCopy(
+      userProfile: OutgoingUserProfile | null,
+      sentProMessage: SignalService.ProMessage | null = proMessage({
+        profileBitset: 1,
+        messageBitset: 0,
+      })
+    ) {
       const copy = buildSyncMessage(
         uuidV4(),
         new SignalService.DataMessage({ body: 'body' }),
         ourPubkey,
         Date.now(),
         { expirationType: 'unknown', expirationTimer: 0, messageExpirationFromRetrieve: null },
-        proMessage({ profileBitset: 1, messageBitset: 0 }),
+        sentProMessage,
         userProfile
       );
       if (!copy) {
@@ -112,9 +118,16 @@ describe('Outgoing Pro data', () => {
       expect(Number(content.proMessage?.profileBitset)).to.eq(1);
     });
 
-    it('carries no profile and no proof when it copies a message sent to someone else', () => {
+    it('carries no profile but keeps the Pro data of a message sent to someone else', () => {
       const content = syncCopy(null);
       expect(content.dataMessage?.profile ?? null).to.eq(null);
+      expect(content.proMessage?.proof).to.not.eq(null);
+      expect(Number(content.proMessage?.profileBitset)).to.eq(1);
+      expect(Number(content.proMessage?.messageBitset)).to.eq(0);
+    });
+
+    it('carries no Pro data when the message sent to someone else had none', () => {
+      const content = syncCopy(null, null);
       expect(content.proMessage ?? null).to.eq(null);
     });
   });

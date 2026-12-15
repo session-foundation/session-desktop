@@ -67,17 +67,31 @@ export abstract class ContentMessageWithProfile extends ContentMessageNoProfile 
    * Returns the Pro proof and feature bitsets to include for this message, or null to include none.
    *
    * A message that carries our profile includes them whenever a bitset is set, so recipients can show our
-   * profile's Pro features. A message without a profile (a sync copy) includes them only when the message
-   * itself uses a Pro feature, because nothing else in it needs the proof.
+   * profile's Pro features. A message without a profile includes them only when the message itself uses a
+   * Pro feature, because nothing else in it needs the proof.
+   *
+   * A sync copy is the exception: it carries no profile, but its Pro data was taken from the message that
+   * was sent and has already been through this check. Our other devices count the badges we sent from its
+   * profile bitset, so it keeps that data as given.
    */
   private proMessageProto(): SignalService.ProMessage | null {
     const proMessage = proMessageProtoFromDetailsOrProto(this.proMessageDetails);
     if (!proMessage) {
       return null;
     }
+    if (this.isSyncCopy()) {
+      return proMessage;
+    }
     const carriesProfile = !isEmpty(this.lokiProfileProto().profile);
     const usesMessageFeature = longOrNumberToBigInt(proMessage.messageBitset ?? 0) !== 0n;
     return carriesProfile || usesMessageFeature ? proMessage : null;
+  }
+
+  /**
+   * Returns whether this message is the copy of a sent message that goes to our other devices.
+   */
+  protected isSyncCopy(): boolean {
+    return false;
   }
 
   /**
