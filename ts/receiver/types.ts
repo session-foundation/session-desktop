@@ -110,35 +110,38 @@ export abstract class BaseDecodedEnvelope {
    * issued — and says nothing about whether that proof had expired or has been revoked. Reading it alone
    * would hand Pro features to both.
    *
-   * Expiry is judged at `sentAtMs`, which is the sender's timestamp for 1:1 and group messages and the
-   * server's posted time for community messages. A proof that was valid when the message was sent entitles
-   * that message for good, so a device that was offline, or one loading a community's history, stores the
-   * same body as a device that received the message at once. processProDetailsForMsg judges the
-   * per-message feature bitset at the same instant.
+   * Expiry and revocation are both judged at `sentAtMs`, which is the sender's timestamp for 1:1 and group
+   * messages and the server's posted time for community messages. A proof that was valid when the message
+   * was sent entitles that message for good, so a device that was offline, or one loading a community's
+   * history, stores the same body as a device that received the message at once. processProDetailsForMsg
+   * judges the per-message feature bitset at the same instant.
+   *
+   * The sender chooses the timestamp of a 1:1 or group message, so a client that keeps a revoked proof can
+   * date its messages before the revocation's effective time. That is the same exposure an expired proof
+   * already has, and it only gains the per-message features.
    */
   public proProofEntitlesFeaturesAtSentTime() {
     if (!this.validPro) {
       return false;
     }
-    if (this.isProProofRevoked()) {
+    if (this.isProProofRevokedAtMs(this.sentAtMs)) {
       return false;
     }
     return !this.isProProofExpiredAtMs(this.sentAtMs);
   }
 
   /**
-   * Returns true if there is a pro proof that is marked as revoked.
-   * Note: this does not check for pro proof validity/expiry. Use `isProProofValidAtMs` for that.
+   * Returns true if there is a pro proof whose revocation had taken effect at the given timestamp.
+   * Note: this does not check for pro proof validity/expiry. Use `isProProofExpiredAtMs` for that.
    */
-  public isProProofRevoked() {
+  public isProProofRevokedAtMs(timestampMs: number) {
     if (!this.validPro) {
       return false;
     }
-    const alreadyRevoked = ProRevocationCache.isB64HashEffectivelyRevoked(
-      this.validPro.proProof.revocationTagB64
+    return ProRevocationCache.isB64HashRevokedAtMs(
+      this.validPro.proProof.revocationTagB64,
+      timestampMs
     );
-
-    return alreadyRevoked;
   }
 }
 

@@ -505,7 +505,7 @@ async function processProDetailsForMsg({
     !decodedEnvelope.validPro ||
     !decodedEnvelope.isProProofValidOrExpired() ||
     decodedEnvelope.isProProofExpiredAtMs(decodedEnvelope.sentAtMs) ||
-    decodedEnvelope.isProProofRevoked()
+    decodedEnvelope.isProProofRevokedAtMs(decodedEnvelope.sentAtMs)
   ) {
     return;
   }

@@ -99,16 +99,31 @@ function clear() {
 }
 
 /**
- * Returns true if the hash is effectively revoked.
+ * Returns true if the hash is effectively revoked now.
  * That is, if the hash is present in the revocation list,
  * and has an `effectiveMs` that is in the past (network time).
+ *
+ * Use this for live decisions: our own access, and the Pro badge shown for a contact.
  */
 function isB64HashEffectivelyRevoked(revocationTagBase64: string) {
   assertInitialFetchFromDBDone('isB64HashEffectivelyRevoked');
 
+  return isB64HashRevokedAtMs(revocationTagBase64, NetworkTime.now());
+}
+
+/**
+ * Returns true if the hash is on the revocation list and its `effectiveMs` is at or before `atMs`.
+ *
+ * A message is judged at its sent time (the posted time for communities), as its proof's expiry is, so a
+ * message sent before the revocation took effect keeps its Pro features. This only holds while the
+ * entry is still on the list. Once it ages out, the proof is judged by its expiry alone.
+ */
+function isB64HashRevokedAtMs(revocationTagBase64: string, atMs: number) {
+  assertInitialFetchFromDBDone('isB64HashRevokedAtMs');
+
   const found = cachedProRevocationListItems.find(m => m.revocationTagB64 === revocationTagBase64);
 
-  return !!found && NetworkTime.now() >= found.effectiveMs;
+  return !!found && atMs >= found.effectiveMs;
 }
 
 /**
@@ -147,6 +162,7 @@ export const ProRevocationCache = {
   setListItems,
   clear,
   isB64HashEffectivelyRevoked,
+  isB64HashRevokedAtMs,
   isB64HashListed,
   pendingRevocationMsForB64Hash,
   loadFromDbIfNeeded,

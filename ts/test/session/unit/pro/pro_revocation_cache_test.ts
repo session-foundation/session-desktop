@@ -155,6 +155,46 @@ describe('ProRevocationCache', () => {
     });
   });
 
+  describe('isB64HashRevokedAtMs', () => {
+    it('is revoked at and after the effective time, and not before it', async () => {
+      put.resolves();
+      await ProRevocationCache.loadFromDbIfNeeded();
+
+      await ProRevocationCache.setListItems([validItemEffective]);
+      const { revocationTagB64, effectiveMs } = validItemEffective;
+      expect(ProRevocationCache.isB64HashRevokedAtMs(revocationTagB64, effectiveMs - 1)).to.eq(
+        false
+      );
+      expect(ProRevocationCache.isB64HashRevokedAtMs(revocationTagB64, effectiveMs)).to.eq(true);
+      expect(
+        ProRevocationCache.isB64HashRevokedAtMs(revocationTagB64, effectiveMs + DURATION.DAYS)
+      ).to.eq(true);
+    });
+
+    it('is revoked after a future effective time even though it is not revoked now', async () => {
+      put.resolves();
+      await ProRevocationCache.loadFromDbIfNeeded();
+
+      await ProRevocationCache.setListItems([validItemDelayed]);
+      const { revocationTagB64, effectiveMs } = validItemDelayed;
+      expect(ProRevocationCache.isB64HashEffectivelyRevoked(revocationTagB64)).to.eq(false);
+      expect(ProRevocationCache.isB64HashRevokedAtMs(revocationTagB64, effectiveMs)).to.eq(true);
+    });
+
+    it('is not revoked at any time when the hash is not listed', async () => {
+      put.resolves();
+      await ProRevocationCache.loadFromDbIfNeeded();
+
+      await ProRevocationCache.setListItems([validItemEffective]);
+      expect(
+        ProRevocationCache.isB64HashRevokedAtMs(
+          validItemDelayed.revocationTagB64,
+          Date.now() + 10 * DURATION.DAYS
+        )
+      ).to.eq(false);
+    });
+  });
+
   describe('isB64HashListed', () => {
     it('returns true for a listed hash whether or not it is effective yet', async () => {
       put.resolves();

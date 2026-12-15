@@ -32,7 +32,7 @@ describe('BaseDecodedEnvelope.proProofEntitlesFeaturesAtSentTime', () => {
   let isRevoked: Sinon.SinonStub;
 
   beforeEach(() => {
-    isRevoked = Sinon.stub(ProRevocationCache, 'isB64HashEffectivelyRevoked').returns(false);
+    isRevoked = Sinon.stub(ProRevocationCache, 'isB64HashRevokedAtMs').returns(false);
   });
 
   afterEach(() => {
@@ -85,6 +85,17 @@ describe('BaseDecodedEnvelope.proProofEntitlesFeaturesAtSentTime', () => {
       decodedPro: decodedPro(Date.now() + DURATION.DAYS),
     });
     expect(envelope.proProofEntitlesFeaturesAtSentTime()).to.eq(false);
+  });
+
+  it('judges revocation at the sent time', () => {
+    const sentAtMs = Date.now() - DURATION.HOURS;
+    const envelope = new SwarmDecodedEnvelope({
+      ...baseArgs,
+      sentAtMs,
+      decodedPro: decodedPro(Date.now() + DURATION.DAYS),
+    });
+    envelope.proProofEntitlesFeaturesAtSentTime();
+    expect(isRevoked.calledOnceWith(Sinon.match.string, sentAtMs)).to.eq(true);
   });
 
   it('does not entitle a message whose proof failed to verify', () => {
