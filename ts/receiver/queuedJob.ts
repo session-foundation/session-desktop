@@ -247,7 +247,7 @@ async function handleRegularMessage(
   // rather than a contact record, so it never had the coupling this removes.
   const senderIsProForThisMessage = sendingDeviceConversation.isMe()
     ? sendingDeviceConversation.hasValidCurrentProProof()
-    : decodedEnvelope.proProofEntitlesFeaturesNow();
+    : decodedEnvelope.proProofEntitlesFeaturesAtSentTime();
 
   // NOTE: The truncation value must be the Pro count so when Pro is released older clients wont truncate pro messages.
   const maxChars =
