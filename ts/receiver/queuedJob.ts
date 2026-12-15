@@ -243,11 +243,10 @@ async function handleRegularMessage(
   // message sent without a profile, would be cut against a record that had never heard of their proof.
   // iOS and Android both read the arriving proof here.
   //
-  // Our own synced messages keep reading our own access instead: that path resolves through our config
-  // rather than a contact record, so it never had the coupling this removes.
-  const senderIsProForThisMessage = sendingDeviceConversation.isMe()
-    ? sendingDeviceConversation.hasValidCurrentProProof()
-    : decodedEnvelope.proProofEntitlesFeaturesAtSentTime();
+  // Our own messages synced from another device are sized the same way. Reading our current access
+  // instead would cut a message we sent while Pro once our Pro has lapsed, so this device would store a
+  // shorter copy than the one our other devices and the recipients hold.
+  const senderIsProForThisMessage = decodedEnvelope.proProofEntitlesFeaturesAtSentTime();
 
   // NOTE: The truncation value must be the Pro count so when Pro is released older clients wont truncate pro messages.
   const maxChars =
