@@ -887,7 +887,9 @@ function ManageProCurrentAccess({ state }: SectionProps) {
   const dispatch = getAppDispatch();
   const { data } = useProBackendProStatusInternal();
   const userHasPro = useCurrentUserHasProInternal();
-  if (!userHasPro) {
+  // While a refund is being processed there is nothing left to cancel or refund, so the section is
+  // hidden, as it is on iOS and Android. The Update row shows the refund's progress instead.
+  if (!userHasPro || data.isProcessingRefund) {
     return null;
   }
 
