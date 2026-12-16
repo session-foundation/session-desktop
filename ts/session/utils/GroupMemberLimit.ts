@@ -479,6 +479,60 @@ function inviteButtonStateWithUpgrade({
   return state;
 }
 
+export type InviteAfterProCta = 'upgradeThenInvite' | 'invite' | 'proLoading' | null;
+
+/**
+ * What the invite screen does with the selection it kept, once we are back from the larger-groups
+ * Pro CTA, which may have sold us Pro. With a usable proof, the group is upgraded (after the usual
+ * confirmation) and the selection invited. With an active plan whose proof isn't usable yet, a toast
+ * says so and the selection stays. If the selection fits anyway, it is invited. Otherwise, without
+ * Pro or past the Pro limit, nothing happens and the screen shows the button as before.
+ */
+function inviteAfterProCta({
+  selectedCount,
+  count,
+  limit,
+  weAreAdmin,
+  proEnabled,
+  groupIsPro,
+  weHaveProAccess,
+  weHaveActivePlan,
+}: {
+  selectedCount: number;
+  count: number;
+  limit: number;
+  weAreAdmin: boolean;
+  proEnabled: boolean;
+  groupIsPro: boolean;
+  weHaveProAccess: boolean;
+  weHaveActivePlan: boolean;
+}): InviteAfterProCta {
+  const state = inviteButtonStateWithUpgrade({
+    selectedCount,
+    count,
+    limit,
+    canRaise: canRaiseLimit({ weAreAdmin, proEnabled, groupIsPro, weHaveActivePlan }),
+    canUpgrade: canUpgradeWithOurPro({
+      weAreAdmin,
+      proEnabled,
+      groupIsPro,
+      weHaveProAccess,
+      weHaveActivePlan,
+    }),
+    proLoading: ourProIsLoading({ proEnabled, weHaveProAccess, weHaveActivePlan }),
+  });
+  switch (state.kind) {
+    case 'upgradeGroup':
+      return 'upgradeThenInvite';
+    case 'proLoading':
+      return 'proLoading';
+    case 'submit':
+      return 'invite';
+    default:
+      return null;
+  }
+}
+
 export const GroupMemberLimit = {
   withProAvailability,
   isUpgradedByUs,
@@ -498,4 +552,5 @@ export const GroupMemberLimit = {
   canUpgradeWithOurPro,
   upgradeGroupAction,
   inviteButtonStateWithUpgrade,
+  inviteAfterProCta,
 };

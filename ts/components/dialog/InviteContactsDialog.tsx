@@ -6,10 +6,14 @@ import styled from 'styled-components';
 import { PubkeyType } from 'libsession_util_nodejs';
 import { getAppDispatch } from '../../state/dispatch';
 import { ConvoHub } from '../../session/conversations';
-import { updateGroupMembersModal, updateInviteContactModal } from '../../state/ducks/modalDialog';
+import {
+  updateGroupMembersModal,
+  updateInviteContactModal,
+  updateSessionCTA,
+} from '../../state/ducks/modalDialog';
 import { SpacerLG } from '../basic/Text';
 
-import { useIsPrivate, useIsPublic } from '../../hooks/useParamSelector';
+import { useIsPrivate, useIsPublic, useWeAreAdmin } from '../../hooks/useParamSelector';
 import { useSet } from '../../hooks/useSet';
 import { PubKey } from '../../session/types';
 import { SessionUtilUserGroups } from '../../session/utils/libsession/libsession_utils_user_groups';
@@ -45,8 +49,11 @@ import { GroupMemberLimit, type PickerButtonState } from '../../session/utils/Gr
 import { GroupMemberLimitCopy } from '../../session/utils/GroupMemberLimitCopy';
 import { GroupMemberCapacity } from '../group/GroupMemberCapacity';
 import { TextWithProBadge } from '../group/TextWithProBadge';
-import { useShowSessionCTACbWithVariant } from './SessionCTA';
 import { CTAVariant } from './cta/types';
+import { selectGroupMemberLimitOutsideRedux } from '../../state/selectors/groups';
+import { selectWeAreProUser, selectWeHaveProAccess } from '../../hooks/useHasPro';
+import { getIsProAvailableMemo } from '../../hooks/useIsProAvailable';
+import { NetworkTime } from '../../util/NetworkTime';
 
 type Props = {
   conversationId: string;
@@ -158,7 +165,7 @@ const InviteContactsDialogInner = (props: Props) => {
   const canRaiseLimit = useCanRaiseGroupMemberLimit(conversationId, memberLimit);
   const canUpgradeGroup = useCanUpgradeGroupWithOurPro(conversationId, memberLimit);
   const proLoading = useOurProIsLoading();
-  const showSessionCTA = useShowSessionCTACbWithVariant();
+  const weAreAdmin = useWeAreAdmin(conversationId);
   const showUpgradeGroupConfirm = useShowUpgradeGroupConfirmCb();
   // Selecting past the limit is allowed, so that the button can say by how much, or offer Pro, or an
   // upgrade of the group, when that would make the selection fit. Every contact listed here is not a
@@ -183,14 +190,39 @@ const InviteContactsDialogInner = (props: Props) => {
     dispatch(searchActions.clearSearch());
   };
 
+  /**
+   * Runs once we are back from the Pro settings the larger-groups CTA opened. It reads our Pro and
+   * the group's status from the store, as they may have changed since the button was pressed.
+   */
+  const continueAfterProCta = (selectedCount: number, inviteSelection: () => void) => {
+    const status = selectGroupMemberLimitOutsideRedux(conversationId);
+    const state = window.inboxStore?.getState();
+    if (!status || !state || !PubKey.is03Pubkey(conversationId)) {
+      return;
+    }
+    const proEnabled = getIsProAvailableMemo();
+    const action = GroupMemberLimit.inviteAfterProCta({
+      selectedCount,
+      count: status.count,
+      limit: status.limit,
+      weAreAdmin,
+      proEnabled,
+      groupIsPro: GroupMemberLimit.isGroupProAt(status, NetworkTime.now()),
+      weHaveProAccess: proEnabled && selectWeHaveProAccess(state),
+      weHaveActivePlan: proEnabled && selectWeAreProUser(state),
+    });
+    if (action === 'upgradeThenInvite') {
+      showUpgradeGroupConfirm(conversationId, inviteSelection);
+    } else if (action === 'proLoading') {
+      ToastUtils.pushCheckingProStatus();
+    } else if (action === 'invite') {
+      inviteSelection();
+    }
+  };
+
   const onClickOK = () => {
     if (selectedContacts.length <= 0) {
       closeDialog();
-      return;
-    }
-    if (buttonState?.kind === 'upgrade') {
-      // The CTA opens in its own modal slot, so the selection is still here when it closes.
-      showSessionCTA(CTAVariant.PRO_GROUP_ADMIN);
       return;
     }
     if (buttonState?.kind === 'overLimit') {
@@ -227,6 +259,19 @@ const InviteContactsDialogInner = (props: Props) => {
       closeDialog();
       dispatch(updateGroupMembersModal({ conversationId }));
     };
+    if (buttonState?.kind === 'upgrade') {
+      // The CTA and the Pro settings it leads to open in their own modal slots, so the selection is
+      // still here when they close. If we bought Pro meanwhile, the invite carries on with it.
+      dispatch(
+        updateSessionCTA({
+          variant: CTAVariant.PRO_GROUP_ADMIN,
+          actionButtonNextModalAfterCloseCallback: () => {
+            continueAfterProCta(forcedAsPubkeys.length, inviteSelection);
+          },
+        })
+      );
+      return;
+    }
     if (buttonState?.kind === 'upgradeGroup') {
       // The selection only fits once the group is upgraded, so the invite waits for the upgrade.
       showUpgradeGroupConfirm(conversationId, inviteSelection);

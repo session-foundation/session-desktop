@@ -802,4 +802,70 @@ describe('GroupMemberLimit', () => {
       ).to.deep.equal({ kind: 'upgrade' });
     });
   });
+
+  describe('inviteAfterProCta', () => {
+    // A full standard group, an admin who has just been through the larger-groups CTA, and a
+    // selection that only fits in a Pro group.
+    const back = {
+      selectedCount: 5,
+      count: GROUP_MEMBER_LIMIT_STANDARD,
+      limit: GROUP_MEMBER_LIMIT_STANDARD,
+      weAreAdmin: true,
+      proEnabled: true,
+      groupIsPro: false,
+    };
+
+    it('upgrades the group, then invites, once we bought Pro and our proof is usable', () => {
+      expect(
+        GroupMemberLimit.inviteAfterProCta({
+          ...back,
+          weHaveProAccess: true,
+          weHaveActivePlan: true,
+        })
+      ).to.equal('upgradeThenInvite');
+    });
+
+    it('keeps the selection and says our Pro is being checked while the proof is not usable', () => {
+      expect(
+        GroupMemberLimit.inviteAfterProCta({
+          ...back,
+          weHaveProAccess: false,
+          weHaveActivePlan: true,
+        })
+      ).to.equal('proLoading');
+    });
+
+    it('does nothing when we came back without Pro', () => {
+      expect(
+        GroupMemberLimit.inviteAfterProCta({
+          ...back,
+          weHaveProAccess: false,
+          weHaveActivePlan: false,
+        })
+      ).to.equal(null);
+    });
+
+    it('does nothing when even the Pro limit is too small for the selection', () => {
+      expect(
+        GroupMemberLimit.inviteAfterProCta({
+          ...back,
+          selectedCount: GROUP_MEMBER_LIMIT_PRO,
+          weHaveProAccess: true,
+          weHaveActivePlan: true,
+        })
+      ).to.equal(null);
+    });
+
+    it('invites straight away if the selection fits by now', () => {
+      expect(
+        GroupMemberLimit.inviteAfterProCta({
+          ...back,
+          limit: GROUP_MEMBER_LIMIT_PRO,
+          groupIsPro: true,
+          weHaveProAccess: false,
+          weHaveActivePlan: false,
+        })
+      ).to.equal('invite');
+    });
+  });
 });
