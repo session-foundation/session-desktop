@@ -58,3 +58,11 @@ export async function showInterfoldAnnouncementIfDue(show: () => void): Promise<
   show();
   return true;
 }
+
+/**
+ * Forgets that the Interfold announcement was shown, so the next app start evaluates it again. This is
+ * for testing only.
+ */
+export async function resetInterfoldAnnouncement() {
+  await Storage.remove(SettingsKey.interfoldAnnouncementShown);
+}
