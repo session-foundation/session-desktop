@@ -11,6 +11,8 @@ import { GroupMemberLimit } from '../utils/GroupMemberLimit';
 import { LibSessionUtil } from '../utils/libsession/libsession_utils';
 import { GroupSync } from '../utils/job_runners/jobs/GroupSyncJob';
 import { ed25519Str } from '../utils/String';
+import { ProRevocationCache } from '../revocation_list/pro_revocation_list';
+import { NetworkTime } from '../../util/NetworkTime';
 
 /**
  * Our proof as the user config holds it, or null if we have no proof that entitles us to Pro now.
@@ -103,9 +105,45 @@ async function refreshOurProofInAllGroups(): Promise<void> {
   }
 }
 
+/**
+ * The number of groups we are upgrading now, for the Pro settings: see
+ * `GroupMemberLimit.isUpgradedByUs`. A group whose configs can't be read is skipped.
+ */
+async function countGroupsUpgradedByUs(): Promise<number> {
+  await ProRevocationCache.loadFromDbIfNeeded();
+  const us = UserUtils.getOurPubKeyStrFromCache();
+  const groups = await UserGroupsWrapperActions.getAllGroups();
+  let count = 0;
+  for (let index = 0; index < groups.length; index++) {
+    const groupPk = groups[index].pubkeyHex;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const stored = await MetaGroupWrapperActions.infoGetAdminProProof(groupPk, us);
+      if (
+        stored &&
+        GroupMemberLimit.isUpgradedByUs({
+          // eslint-disable-next-line no-await-in-loop
+          weAreAdmin: await weAreAdminOf(groupPk),
+          ourStoredProof: stored.proProof,
+          revoked: ProRevocationCache.isB64HashEffectivelyRevoked(stored.proProof.revocationTagB64),
+          nowMs: NetworkTime.now(),
+        })
+      ) {
+        count++;
+      }
+    } catch (e) {
+      window.log.warn(
+        `countGroupsUpgradedByUs: skipping ${ed25519Str(groupPk)} after: ${e.message}`
+      );
+    }
+  }
+  return count;
+}
+
 export const GroupAdminProProof = {
   ourUsableProConfig,
   writeOurProof,
   refreshOurProof,
   refreshOurProofInAllGroups,
+  countGroupsUpgradedByUs,
 };

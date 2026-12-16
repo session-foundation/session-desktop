@@ -256,6 +256,27 @@ function createScreenProLine({
   return proCreator && state.kind === 'submit' ? 'hint' : null;
 }
 
+/**
+ * Whether a group counts as upgraded by us, for the "groups upgraded" count in the Pro settings: our
+ * proof is stored in it, we are still an admin (otherwise libsession ignores the entry), and that
+ * proof is still valid. An expired or revoked entry no longer makes the group Pro, so it isn't
+ * counted, even though it stays stored until our renewal rewrites it.
+ */
+function isUpgradedByUs({
+  weAreAdmin,
+  ourStoredProof,
+  revoked,
+  nowMs,
+}: {
+  weAreAdmin: boolean;
+  ourStoredProof: { expiryMs: number } | null;
+  revoked: boolean;
+  nowMs: number;
+}): boolean {
+  // Valid up to and including the expiry, as libsession counts it.
+  return weAreAdmin && !!ourStoredProof && !revoked && nowMs <= ourStoredProof.expiryMs;
+}
+
 function isRemovedStatus(status: MemberStateGroupV2): boolean {
   return (
     status === 'REMOVED_MEMBER' ||
@@ -314,6 +335,7 @@ function shouldRefreshOurProof({
 
 export const GroupMemberLimit = {
   withProAvailability,
+  isUpgradedByUs,
   capacityLevel,
   canRaiseLimit,
   inviteButtonState,
