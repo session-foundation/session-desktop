@@ -2,6 +2,10 @@ import { expect } from 'chai';
 import type { MemberStateGroupV2, PubkeyType } from 'libsession_util_nodejs';
 
 import { GroupMemberLimit } from '../../../../session/utils/GroupMemberLimit';
+import LIBSESSION_CONSTANTS from '../../../../session/utils/libsession/libsession_constants';
+
+const { GROUP_MEMBER_LIMIT_PRE_PRO, GROUP_MEMBER_LIMIT_STANDARD, GROUP_MEMBER_LIMIT_PRO } =
+  LIBSESSION_CONSTANTS;
 
 const alice = `05${'a'.repeat(64)}` as PubkeyType;
 const bob = `05${'b'.repeat(64)}` as PubkeyType;
@@ -179,6 +183,224 @@ describe('GroupMemberLimit', () => {
     it('is not Pro without a status, or when libsession said it is not', () => {
       expect(GroupMemberLimit.isGroupProAt(undefined, 0)).to.equal(false);
       expect(GroupMemberLimit.isGroupProAt({ pro: false, proUntilMs: null }, 0)).to.equal(false);
+    });
+  });
+
+  describe('newGroupLimit', () => {
+    it('keeps the pre-Pro limit while Pro is off, whatever our proof says', () => {
+      expect(GroupMemberLimit.newGroupLimit({ proEnabled: false, weHaveProAccess: true })).to.equal(
+        GROUP_MEMBER_LIMIT_PRE_PRO
+      );
+    });
+
+    it('is the standard limit without Pro and the Pro limit with it', () => {
+      expect(GroupMemberLimit.newGroupLimit({ proEnabled: true, weHaveProAccess: false })).to.equal(
+        GROUP_MEMBER_LIMIT_STANDARD
+      );
+      expect(GroupMemberLimit.newGroupLimit({ proEnabled: true, weHaveProAccess: true })).to.equal(
+        GROUP_MEMBER_LIMIT_PRO
+      );
+    });
+  });
+
+  describe('createScreenLimit', () => {
+    const pro = { proEnabled: true, weHaveProAccess: true };
+
+    it('shows a Pro creator the standard limit until the selection needs Pro', () => {
+      expect(GroupMemberLimit.createScreenLimit({ ...pro, selectedCount: 0 })).to.equal(
+        GROUP_MEMBER_LIMIT_STANDARD
+      );
+      // With us, this fills the group to the standard limit.
+      expect(
+        GroupMemberLimit.createScreenLimit({
+          ...pro,
+          selectedCount: GROUP_MEMBER_LIMIT_STANDARD - 1,
+        })
+      ).to.equal(GROUP_MEMBER_LIMIT_STANDARD);
+      expect(
+        GroupMemberLimit.createScreenLimit({ ...pro, selectedCount: GROUP_MEMBER_LIMIT_STANDARD })
+      ).to.equal(GROUP_MEMBER_LIMIT_PRO);
+      expect(
+        GroupMemberLimit.createScreenLimit({ ...pro, selectedCount: GROUP_MEMBER_LIMIT_PRO + 5 })
+      ).to.equal(GROUP_MEMBER_LIMIT_PRO);
+    });
+
+    it('keeps the standard limit without Pro, and the pre-Pro limit while Pro is off', () => {
+      expect(
+        GroupMemberLimit.createScreenLimit({
+          proEnabled: true,
+          weHaveProAccess: false,
+          selectedCount: GROUP_MEMBER_LIMIT_PRO,
+        })
+      ).to.equal(GROUP_MEMBER_LIMIT_STANDARD);
+      expect(
+        GroupMemberLimit.createScreenLimit({
+          proEnabled: false,
+          weHaveProAccess: true,
+          selectedCount: GROUP_MEMBER_LIMIT_STANDARD,
+        })
+      ).to.equal(GROUP_MEMBER_LIMIT_PRE_PRO);
+    });
+  });
+
+  describe('ourProIsLoading', () => {
+    it('is true only for an active plan without a usable proof, while Pro is on', () => {
+      const loading = { proEnabled: true, weHaveProAccess: false, weHaveActivePlan: true };
+      expect(GroupMemberLimit.ourProIsLoading(loading)).to.equal(true);
+      expect(GroupMemberLimit.ourProIsLoading({ ...loading, weHaveProAccess: true })).to.equal(
+        false
+      );
+      expect(GroupMemberLimit.ourProIsLoading({ ...loading, weHaveActivePlan: false })).to.equal(
+        false
+      );
+      expect(GroupMemberLimit.ourProIsLoading({ ...loading, proEnabled: false })).to.equal(false);
+    });
+  });
+
+  describe('createButtonState', () => {
+    const pro = { proEnabled: true, weHaveProAccess: true, weHaveActivePlan: true };
+    const free = { proEnabled: true, weHaveProAccess: false, weHaveActivePlan: false };
+
+    it('creates as before with nothing selected, so the screen can explain what is missing', () => {
+      expect(GroupMemberLimit.createButtonState({ ...free, selectedCount: 0 })).to.deep.equal({
+        kind: 'submit',
+      });
+    });
+
+    it('counts us, so the standard limit leaves room for one fewer contact', () => {
+      expect(
+        GroupMemberLimit.createButtonState({
+          ...free,
+          selectedCount: GROUP_MEMBER_LIMIT_STANDARD - 1,
+        })
+      ).to.deep.equal({ kind: 'submit' });
+      expect(
+        GroupMemberLimit.createButtonState({ ...free, selectedCount: GROUP_MEMBER_LIMIT_STANDARD })
+      ).to.deep.equal({ kind: 'upgrade' });
+    });
+
+    it('creates a Pro group once a Pro creator goes past the standard limit', () => {
+      expect(
+        GroupMemberLimit.createButtonState({
+          ...pro,
+          selectedCount: GROUP_MEMBER_LIMIT_STANDARD - 1,
+        })
+      ).to.deep.equal({ kind: 'submit' });
+      expect(
+        GroupMemberLimit.createButtonState({ ...pro, selectedCount: GROUP_MEMBER_LIMIT_STANDARD })
+      ).to.deep.equal({ kind: 'submitPro' });
+      expect(
+        GroupMemberLimit.createButtonState({ ...pro, selectedCount: GROUP_MEMBER_LIMIT_PRO - 1 })
+      ).to.deep.equal({ kind: 'submitPro' });
+    });
+
+    it('states the overflow past the Pro limit', () => {
+      expect(
+        GroupMemberLimit.createButtonState({ ...pro, selectedCount: GROUP_MEMBER_LIMIT_PRO + 1 })
+      ).to.deep.equal({ kind: 'overLimit', over: 2 });
+    });
+
+    it('shows a creator whose plan is active but whose proof is loading what a Pro creator sees', () => {
+      const loading = { ...free, weHaveActivePlan: true };
+      expect(
+        GroupMemberLimit.createButtonState({
+          ...loading,
+          selectedCount: GROUP_MEMBER_LIMIT_STANDARD - 1,
+        })
+      ).to.deep.equal({ kind: 'submit' });
+      expect(
+        GroupMemberLimit.createButtonState({
+          ...loading,
+          selectedCount: GROUP_MEMBER_LIMIT_STANDARD,
+        })
+      ).to.deep.equal({ kind: 'proLoading' });
+      expect(
+        GroupMemberLimit.createButtonState({
+          ...loading,
+          selectedCount: GROUP_MEMBER_LIMIT_PRO + 1,
+        })
+      ).to.deep.equal({ kind: 'overLimit', over: 2 });
+    });
+
+    it('never offers Pro or a Pro group while Pro is off', () => {
+      const off = { proEnabled: false, weHaveProAccess: true, weHaveActivePlan: false };
+      expect(
+        GroupMemberLimit.createButtonState({ ...off, selectedCount: GROUP_MEMBER_LIMIT_STANDARD })
+      ).to.deep.equal({ kind: 'submit' });
+      expect(
+        GroupMemberLimit.createButtonState({ ...off, selectedCount: GROUP_MEMBER_LIMIT_PRE_PRO })
+      ).to.deep.equal({ kind: 'overLimit', over: 1 });
+    });
+  });
+
+  describe('createScreenProLine', () => {
+    const pro = { proEnabled: true, weHaveProAccess: true, weHaveActivePlan: true };
+    const free = { proEnabled: true, weHaveProAccess: false, weHaveActivePlan: false };
+    const loading = { ...free, weHaveActivePlan: true };
+
+    it('hints a Pro creator at or below the standard limit, counting us', () => {
+      expect(GroupMemberLimit.createScreenProLine({ ...pro, selectedCount: 0 })).to.equal('hint');
+      expect(GroupMemberLimit.createScreenProLine({ ...pro, selectedCount: 29 })).to.equal('hint');
+      expect(
+        GroupMemberLimit.createScreenProLine({
+          ...pro,
+          selectedCount: GROUP_MEMBER_LIMIT_STANDARD - 1,
+        })
+      ).to.equal('hint');
+    });
+
+    it('replaces the hint with the description once a Pro creator goes past the standard limit', () => {
+      expect(
+        GroupMemberLimit.createScreenProLine({ ...pro, selectedCount: GROUP_MEMBER_LIMIT_STANDARD })
+      ).to.equal('description');
+      expect(
+        GroupMemberLimit.createScreenProLine({ ...pro, selectedCount: GROUP_MEMBER_LIMIT_PRO - 1 })
+      ).to.equal('description');
+    });
+
+    it('shows no line past the Pro limit', () => {
+      expect(
+        GroupMemberLimit.createScreenProLine({ ...pro, selectedCount: GROUP_MEMBER_LIMIT_PRO })
+      ).to.equal(null);
+    });
+
+    it('treats a creator whose plan is active but whose proof is loading as a Pro creator', () => {
+      expect(
+        GroupMemberLimit.createScreenProLine({
+          ...loading,
+          selectedCount: GROUP_MEMBER_LIMIT_STANDARD - 1,
+        })
+      ).to.equal('hint');
+      expect(
+        GroupMemberLimit.createScreenProLine({
+          ...loading,
+          selectedCount: GROUP_MEMBER_LIMIT_STANDARD,
+        })
+      ).to.equal('description');
+    });
+
+    it('shows neither line to a creator without Pro, below or past the limit', () => {
+      expect(GroupMemberLimit.createScreenProLine({ ...free, selectedCount: 0 })).to.equal(null);
+      expect(
+        GroupMemberLimit.createScreenProLine({
+          ...free,
+          selectedCount: GROUP_MEMBER_LIMIT_STANDARD - 1,
+        })
+      ).to.equal(null);
+      expect(
+        GroupMemberLimit.createScreenProLine({
+          ...free,
+          selectedCount: GROUP_MEMBER_LIMIT_STANDARD,
+        })
+      ).to.equal(null);
+    });
+
+    it('shows neither line while Pro is off, even with a proof', () => {
+      const off = { proEnabled: false, weHaveProAccess: true, weHaveActivePlan: true };
+      expect(GroupMemberLimit.createScreenProLine({ ...off, selectedCount: 0 })).to.equal(null);
+      expect(
+        GroupMemberLimit.createScreenProLine({ ...off, selectedCount: GROUP_MEMBER_LIMIT_STANDARD })
+      ).to.equal(null);
     });
   });
 });

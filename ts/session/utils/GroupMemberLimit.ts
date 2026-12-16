@@ -49,6 +49,10 @@ function capacityLevel(total: number, limit: number): CapacityLevel {
  * What the invite or create button does for the contacts selected so far.
  * - `nothingSelected`: the button is disabled, as before.
  * - `submit`: the selection fits.
+ * - `submitPro` (create only): the selection only fits because the creator has Pro, so the group is
+ *   created as a Pro group and the button says so.
+ * - `proLoading`: the selection only fits with our Pro, and our plan is active but its proof isn't
+ *   usable yet. The button reads as it would with the proof, and explains in a toast instead.
  * - `upgrade`: the selection doesn't fit, and buying Pro would raise the limit, so the button opens
  *   the larger-groups Pro CTA.
  * - `overLimit`: the selection doesn't fit and Pro can't help. The button is disabled and says how
@@ -57,6 +61,8 @@ function capacityLevel(total: number, limit: number): CapacityLevel {
 export type PickerButtonState =
   | { kind: 'nothingSelected' }
   | { kind: 'submit' }
+  | { kind: 'submitPro' }
+  | { kind: 'proLoading' }
   | { kind: 'upgrade' }
   | { kind: 'overLimit'; over: number };
 
@@ -107,6 +113,149 @@ function inviteButtonState({
   return { kind: 'overLimit', over: total - limit };
 }
 
+/**
+ * Whether our plan reads active but we have no usable proof yet, for example while it is fetched or
+ * renewed. Screens show us what they would show with the proof, as selling Pro to someone already
+ * paying for it would look broken, and say in a toast that our Pro is still loading.
+ */
+function ourProIsLoading({
+  proEnabled,
+  weHaveProAccess,
+  weHaveActivePlan,
+}: {
+  proEnabled: boolean;
+  weHaveProAccess: boolean;
+  weHaveActivePlan: boolean;
+}): boolean {
+  return proEnabled && weHaveActivePlan && !weHaveProAccess;
+}
+
+/**
+ * The limit of a group that does not exist yet. It matches what libsession's `memberLimit` reports
+ * for the group once we have created it and stored our proof in it.
+ */
+function newGroupLimit({
+  proEnabled,
+  weHaveProAccess,
+}: {
+  proEnabled: boolean;
+  weHaveProAccess: boolean;
+}): number {
+  if (!proEnabled) {
+    return LIBSESSION_CONSTANTS.GROUP_MEMBER_LIMIT_PRE_PRO;
+  }
+  return weHaveProAccess
+    ? LIBSESSION_CONSTANTS.GROUP_MEMBER_LIMIT_PRO
+    : LIBSESSION_CONSTANTS.GROUP_MEMBER_LIMIT_STANDARD;
+}
+
+/**
+ * Whether a group we create with `selectedCount` other members needs our Pro: it does when the
+ * group would be over the standard limit. Choosing that many is the explicit action that upgrades
+ * the new group, so this is when our proof is stored in it at creation.
+ */
+function newGroupNeedsPro({
+  selectedCount,
+  proEnabled,
+  weHaveProAccess,
+}: {
+  selectedCount: number;
+  proEnabled: boolean;
+  weHaveProAccess: boolean;
+}): boolean {
+  // We are a member of the group we create.
+  const total = selectedCount + 1;
+  return proEnabled && weHaveProAccess && total > LIBSESSION_CONSTANTS.GROUP_MEMBER_LIMIT_STANDARD;
+}
+
+/**
+ * The limit the create screen shows. A Pro creator sees the standard limit until the selection
+ * needs Pro, and the Pro limit from then on, as only then is the new group created as a Pro group.
+ */
+function createScreenLimit({
+  selectedCount,
+  proEnabled,
+  weHaveProAccess,
+}: {
+  selectedCount: number;
+  proEnabled: boolean;
+  weHaveProAccess: boolean;
+}): number {
+  if (newGroupNeedsPro({ selectedCount, proEnabled, weHaveProAccess })) {
+    return LIBSESSION_CONSTANTS.GROUP_MEMBER_LIMIT_PRO;
+  }
+  return newGroupLimit({ proEnabled, weHaveProAccess: false });
+}
+
+/**
+ * The create button's state. There is nothing to disable for an empty selection here: the create
+ * screen already explains a missing name or member when the button is pressed.
+ */
+function createButtonState({
+  selectedCount,
+  proEnabled,
+  weHaveProAccess,
+  weHaveActivePlan,
+}: {
+  selectedCount: number;
+  proEnabled: boolean;
+  weHaveProAccess: boolean;
+  weHaveActivePlan: boolean;
+}): PickerButtonState {
+  const proLoading = ourProIsLoading({ proEnabled, weHaveProAccess, weHaveActivePlan });
+  const withPro = weHaveProAccess || proLoading;
+  const limit = newGroupLimit({ proEnabled, weHaveProAccess: withPro });
+  const state = inviteButtonState({
+    // We are the one member the group has before the selection is added.
+    count: 1,
+    selectedCount,
+    limit,
+    canRaise: canRaiseLimit({
+      weAreAdmin: true,
+      proEnabled,
+      groupIsPro: withPro,
+      weHaveActivePlan,
+    }),
+  });
+  if (state.kind === 'nothingSelected') {
+    return { kind: 'submit' };
+  }
+  if (
+    state.kind === 'submit' &&
+    newGroupNeedsPro({ selectedCount, proEnabled, weHaveProAccess: withPro })
+  ) {
+    return { kind: proLoading ? 'proLoading' : 'submitPro' };
+  }
+  return state;
+}
+
+/**
+ * The line of small text above the create button, if any. `description` says that members will see
+ * we have Pro, when the button creates a Pro group. `hint` tells a Pro creator, while the plain
+ * button still applies, that selecting past the standard limit creates a Pro group. Nobody else gets
+ * a line, so it never promotes a Pro group to someone who can't create one.
+ */
+function createScreenProLine({
+  selectedCount,
+  proEnabled,
+  weHaveProAccess,
+  weHaveActivePlan,
+}: {
+  selectedCount: number;
+  proEnabled: boolean;
+  weHaveProAccess: boolean;
+  weHaveActivePlan: boolean;
+}): 'description' | 'hint' | null {
+  const state = createButtonState({ selectedCount, proEnabled, weHaveProAccess, weHaveActivePlan });
+  if (state.kind === 'submitPro' || state.kind === 'proLoading') {
+    return 'description';
+  }
+  const proCreator =
+    proEnabled &&
+    (weHaveProAccess || ourProIsLoading({ proEnabled, weHaveProAccess, weHaveActivePlan }));
+  return proCreator && state.kind === 'submit' ? 'hint' : null;
+}
+
 function isRemovedStatus(status: MemberStateGroupV2): boolean {
   return (
     status === 'REMOVED_MEMBER' ||
@@ -147,6 +296,12 @@ export const GroupMemberLimit = {
   capacityLevel,
   canRaiseLimit,
   inviteButtonState,
+  newGroupLimit,
+  newGroupNeedsPro,
+  createScreenLimit,
+  createButtonState,
+  createScreenProLine,
+  ourProIsLoading,
   countNewlyCounting,
   isGroupProAt,
 };

@@ -159,6 +159,13 @@ export function pushGroupMemberLimit(limit: number) {
   pushToastError('groupMemberLimit', GroupMemberLimitCopy.groupMemberLimitReached(limit));
 }
 
+/**
+ * Our plan is active but its proof isn't usable yet, so a Pro action has to wait for it.
+ */
+export function pushCheckingProStatus() {
+  pushToastInfo('checkingProStatus', tStripped('checkingProStatusContinue'));
+}
+
 export function pushMessageRequestPending() {
   pushToastInfo('messageRequestPending', tStripped('messageRequestPending'));
 }

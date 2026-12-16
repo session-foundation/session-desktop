@@ -57,6 +57,8 @@ import { processAvatarData } from '../../util/avatar/processAvatarData';
 import { getFeatureFlag } from './types/releasedFeaturesReduxTypes';
 import { GroupMemberLimitStatusFetcher } from '../../session/group/groupMemberLimitStatus';
 import { GroupMemberLimit } from '../../session/utils/GroupMemberLimit';
+import { GroupAdminProProof } from '../../session/group/groupAdminProProof';
+import { currentUserProofIsValid } from '../../session/utils/ProAccess';
 import {
   SessionProfileResetAvatarGroupCommunity,
   SessionProfileSetAvatarDownloadedAny,
@@ -98,6 +100,8 @@ type GroupDetailsUpdate = {
   infos: GroupInfoGet;
   members: Array<GroupMemberGetRedux>;
 };
+
+class GroupMemberLimitExceeded extends Error {}
 
 async function checkWeAreAdmin(groupPk: GroupPubkeyType) {
   const us = UserUtils.getOurPubKeyStrFromCache();
@@ -178,8 +182,7 @@ const initNewGroupInWrapper = createAsyncThunk(
       infos.name = groupName;
       await MetaGroupWrapperActions.infoSet(groupPk, infos);
 
-      for (let index = 0; index < uniqMembers.length; index++) {
-        const member = uniqMembers[index];
+      const addMember = async (member: PubkeyType) => {
         const memberProfileDetails = ConvoHub.use().get(member).getPrivateProfileDetails() || null;
         const profilePic = memberProfileDetails?.toHexProfilePicture() || null;
 
@@ -193,11 +196,36 @@ const initNewGroupInWrapper = createAsyncThunk(
           profileKeyHex: profilePic.key,
           profileUpdatedSeconds: memberProfileDetails.getUpdatedAtSeconds(),
         });
+      };
 
-        if (member === us) {
-          // we need to explicitly mark us as having accepted the promotion
-          await MetaGroupWrapperActions.memberSetPromotionAccepted(groupPk, member);
-        }
+      // We are added first, as an admin, because libsession only counts the proof of a member who
+      // is an admin.
+      await addMember(us as PubkeyType);
+      // we need to explicitly mark us as having accepted the promotion
+      await MetaGroupWrapperActions.memberSetPromotionAccepted(groupPk, us as PubkeyType);
+
+      const others = uniqMembers.filter(m => m !== us);
+      // Choosing more members than the standard limit is the action that makes the new group Pro,
+      // so our proof goes in before the others are added. Smaller groups don't get it, as it tells
+      // every member that we have Pro.
+      if (
+        GroupMemberLimit.newGroupNeedsPro({
+          selectedCount: others.length,
+          proEnabled: getFeatureFlag('proAvailable'),
+          weHaveProAccess: currentUserProofIsValid(),
+        })
+      ) {
+        await GroupAdminProProof.writeOurProof(groupPk);
+      }
+      if (!(await GroupMemberLimitStatusFetcher.canAdd(groupPk, others.length))) {
+        const { limit } = await GroupMemberLimitStatusFetcher.getStatus(groupPk);
+        ToastUtils.pushGroupMemberLimit(limit);
+        throw new GroupMemberLimitExceeded(
+          `initNewGroupInWrapper: ${others.length} members do not fit in a limit of ${limit}`
+        );
+      }
+      for (let index = 0; index < others.length; index++) {
+        await addMember(others[index]);
       }
 
       const membersFromWrapper = await MetaGroupWrapperActions.memberGetAll(groupPk);
@@ -293,7 +321,10 @@ const initNewGroupInWrapper = createAsyncThunk(
           clearFetchedHashes: true,
         });
       }
-      ToastUtils.pushToastError('groupCreateFailed', tr('groupErrorCreate'));
+      // A refusal over the member limit has already explained itself in a toast.
+      if (!(e instanceof GroupMemberLimitExceeded)) {
+        ToastUtils.pushToastError('groupCreateFailed', tr('groupErrorCreate'));
+      }
       throw e;
     }
   }
