@@ -1,4 +1,5 @@
 import { ToastUtils } from '../../../session/utils';
+import { CONVERSATION } from '../../../session/constants';
 import { requestProProofNow } from '../../../state/ducks/proBackendData';
 
 /**
@@ -61,6 +62,34 @@ export function messageTooLongResponse({
 }): 'tooLongDialog' | ProFeatureRefusal {
   if (!proAvailable || (hasProAccess && planReadsActive)) {
     return 'tooLongDialog';
+  }
+  return proFeatureRefusal(planReadsActive);
+}
+
+/**
+ * Returns how to respond to a request to pin or unpin a conversation. Unpinning is always allowed, and
+ * pinning past the standard limit needs a usable proof.
+ */
+export function pinToggleResponse({
+  isPinned,
+  proAvailable,
+  hasProAccess,
+  planReadsActive,
+  pinnedConversationsCount,
+}: {
+  isPinned: boolean;
+  proAvailable: boolean;
+  hasProAccess: boolean;
+  planReadsActive: boolean;
+  pinnedConversationsCount: number;
+}): 'toggle' | ProFeatureRefusal {
+  if (
+    isPinned ||
+    !proAvailable ||
+    hasProAccess ||
+    pinnedConversationsCount < CONVERSATION.MAX_PINNED_CONVERSATIONS_STANDARD
+  ) {
+    return 'toggle';
   }
   return proFeatureRefusal(planReadsActive);
 }

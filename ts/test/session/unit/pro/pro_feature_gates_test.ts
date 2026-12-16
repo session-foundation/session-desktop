@@ -6,6 +6,7 @@ import * as ProBackendData from '../../../../state/ducks/proBackendData';
 import {
   explainProFeatureRefusal,
   messageTooLongResponse,
+  pinToggleResponse,
   proFeatureRefusal,
 } from '../../../../components/dialog/cta/proFeatureGates';
 
@@ -72,6 +73,36 @@ describe('Pro feature gates', () => {
       expect(
         messageTooLongResponse({ proAvailable: false, hasProAccess: false, planReadsActive: false })
       ).to.eq('tooLongDialog');
+    });
+  });
+
+  describe('pinning a conversation', () => {
+    const atTheLimit = {
+      isPinned: false,
+      proAvailable: true,
+      hasProAccess: false,
+      planReadsActive: true,
+      pinnedConversationsCount: 5,
+    };
+
+    it('tells a user whose plan reads active but who holds no usable proof that the check is running', () => {
+      expect(pinToggleResponse(atTheLimit)).to.eq('checkingProStatus');
+      expect(pinToggleResponse({ ...atTheLimit, pinnedConversationsCount: 7 })).to.eq(
+        'checkingProStatus'
+      );
+    });
+
+    it('offers Pro to a user whose plan does not read active', () => {
+      expect(pinToggleResponse({ ...atTheLimit, planReadsActive: false })).to.eq('upsell');
+    });
+
+    it('pins with a usable proof, below the limit, or while Pro is off, and always unpins', () => {
+      expect(pinToggleResponse({ ...atTheLimit, hasProAccess: true })).to.eq('toggle');
+      expect(pinToggleResponse({ ...atTheLimit, pinnedConversationsCount: 4 })).to.eq('toggle');
+      expect(pinToggleResponse({ ...atTheLimit, proAvailable: false })).to.eq('toggle');
+      expect(pinToggleResponse({ ...atTheLimit, isPinned: true, planReadsActive: false })).to.eq(
+        'toggle'
+      );
     });
   });
 });
