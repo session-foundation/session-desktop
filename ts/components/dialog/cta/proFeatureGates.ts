@@ -93,3 +93,26 @@ export function pinToggleResponse({
   }
   return proFeatureRefusal(planReadsActive);
 }
+
+/**
+ * Returns whether an avatar upload is refused, in which case the caller offers Pro.
+ *
+ * An animated picture needs a usable proof or a plan that reads active. Nothing in the upload or in the
+ * synced animated-avatar flag needs the proof, so a user whose plan reads active is not made to wait for
+ * one, and the refusal only ever reaches a user without an active plan.
+ */
+export function refusesAvatarUpload({
+  proAvailable,
+  isAnimated,
+  isCommunity,
+  hasProAccess,
+  planReadsActive,
+}: {
+  proAvailable: boolean;
+  isAnimated: boolean;
+  isCommunity: boolean;
+  hasProAccess: boolean;
+  planReadsActive: boolean;
+}): boolean {
+  return proAvailable && isAnimated && !isCommunity && !hasProAccess && !planReadsActive;
+}

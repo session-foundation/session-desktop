@@ -8,6 +8,7 @@ import {
   messageTooLongResponse,
   pinToggleResponse,
   proFeatureRefusal,
+  refusesAvatarUpload,
 } from '../../../../components/dialog/cta/proFeatureGates';
 
 describe('Pro feature gates', () => {
@@ -103,6 +104,37 @@ describe('Pro feature gates', () => {
       expect(pinToggleResponse({ ...atTheLimit, isPinned: true, planReadsActive: false })).to.eq(
         'toggle'
       );
+    });
+  });
+
+  describe('uploading an animated avatar', () => {
+    const noProofPlanActive = {
+      proAvailable: true,
+      isAnimated: true,
+      isCommunity: false,
+      hasProAccess: false,
+      planReadsActive: true,
+    };
+
+    it('allows it when the plan reads active but no usable proof is held', () => {
+      expect(refusesAvatarUpload(noProofPlanActive)).to.eq(false);
+    });
+
+    it('allows it with a usable proof whatever the plan reads', () => {
+      expect(
+        refusesAvatarUpload({ ...noProofPlanActive, hasProAccess: true, planReadsActive: false })
+      ).to.eq(false);
+    });
+
+    it('refuses it with neither a usable proof nor an active plan', () => {
+      expect(refusesAvatarUpload({ ...noProofPlanActive, planReadsActive: false })).to.eq(true);
+    });
+
+    it('allows a still picture, a community picture, or anything while Pro is off', () => {
+      const neither = { ...noProofPlanActive, planReadsActive: false };
+      expect(refusesAvatarUpload({ ...neither, isAnimated: false })).to.eq(false);
+      expect(refusesAvatarUpload({ ...neither, isCommunity: true })).to.eq(false);
+      expect(refusesAvatarUpload({ ...neither, proAvailable: false })).to.eq(false);
     });
   });
 });

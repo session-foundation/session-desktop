@@ -45,6 +45,7 @@ import {
 import { CTAVariant } from './cta/types';
 import { useCurrentUserHasPro, useCurrentUserHasProAccess } from '../../hooks/useHasPro';
 import { getIsProAvailableMemo } from '../../hooks/useIsProAvailable';
+import { refusesAvatarUpload } from './cta/proFeatureGates';
 
 const StyledAvatarContainer = styled.div`
   cursor: pointer;
@@ -138,8 +139,8 @@ export const EditProfilePictureModal = ({ conversationId }: EditProfilePictureMo
 
   const isMe = useIsMe(conversationId);
   const isCommunity = useIsPublic(conversationId);
-  // ACCESS gates the capability: uploading an animated avatar needs a usable proof, whatever the plan
-  // says. DISPLAY decides only what we tell the user about it — see both uses below.
+  // `weHavePro` is ACCESS and `planReadsActive` is DISPLAY. Either one lets us upload an animated avatar
+  // of our own, as `refusesAvatarUpload` explains.
   const weHavePro = useCurrentUserHasProAccess() && isMe;
   const planReadsActive = useCurrentUserHasPro() && isMe;
   const isProAvailable = getIsProAvailableMemo();
@@ -234,24 +235,23 @@ export const EditProfilePictureModal = ({ conversationId }: EditProfilePictureMo
      * C. Community admin uploading a community profile picture
      * All of those are taken care of as part of the `isProUser` check in the conversation model
      */
-    if (isProAvailable && !weHavePro && isNewAvatarAnimated && !isCommunity) {
-      // The refusal is ACCESS and unconditional. Whether we explain it by offering Pro is DISPLAY.
-      //
-      // With an active plan and no usable proof, the refusal is silent: every string available here
-      // offers a purchase, and there is none for a plan that is already active. Reaching for the upsell
-      // anyway would sell a subscription the user is already paying for.
-      if (!planReadsActive) {
-        dispatch(
-          updateSessionCTA({
-            variant: CTAVariant.PRO_ANIMATED_DISPLAY_PICTURE,
-            afterActionButtonCallback,
-            actionButtonNextModalAfterCloseCallback,
-          })
-        );
-      }
-      window.log.debug(
-        `Attempted to upload an animated profile picture without pro! upsell shown: ${!planReadsActive}`
+    if (
+      refusesAvatarUpload({
+        proAvailable: isProAvailable,
+        isAnimated: isNewAvatarAnimated,
+        isCommunity,
+        hasProAccess: weHavePro,
+        planReadsActive,
+      })
+    ) {
+      dispatch(
+        updateSessionCTA({
+          variant: CTAVariant.PRO_ANIMATED_DISPLAY_PICTURE,
+          afterActionButtonCallback,
+          actionButtonNextModalAfterCloseCallback,
+        })
       );
+      window.log.debug('Attempted to upload an animated profile picture without pro!');
       return;
     }
 
