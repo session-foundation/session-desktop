@@ -24,6 +24,7 @@ import { GroupSync } from '../../../../session/utils/job_runners/jobs/GroupSyncJ
 import { RunJobResult } from '../../../../session/utils/job_runners/PersistedJob';
 import { StoreGroupKeysSubRequest } from '../../../../session/apis/snode_api/SnodeRequestTypes';
 import { groupInfoActions } from '../../../../state/ducks/metaGroups';
+import { GroupMemberLimitStatusFetcher } from '../../../../session/group/groupMemberLimitStatus';
 import { HexString } from '../../../../node/hexStrings';
 import { toFixedUint8ArrayOfLength } from '../../../../types/sqlSharedTypes';
 
@@ -121,6 +122,9 @@ describe('Adding members to a group: the keys messages made', () => {
       unrevokeSubRequest: null,
     } as any);
     Sinon.stub(GroupInvite, 'addJob').resolves();
+    // The member limit has its own tests. Checking it here would read the Pro revocation list from
+    // the database, which these tests don't have.
+    Sinon.stub(GroupMemberLimitStatusFetcher, 'canAdd').resolves(true);
     Sinon.stub(GroupInvite, 'debounceFailedStateForMember');
     pushStub = Sinon.stub(GroupSync, 'pushChangesToGroupSwarmIfNeeded').resolves(
       RunJobResult.Success

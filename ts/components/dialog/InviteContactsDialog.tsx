@@ -34,6 +34,13 @@ import { ToastUtils } from '../../session/utils';
 import { StyledContactListInModal } from '../list/StyledContactList';
 import { getFeatureFlag } from '../../state/ducks/types/releasedFeaturesReduxTypes';
 import { isEnterKey } from '../../util/keyboardShortcuts';
+import { useCanRaiseGroupMemberLimit, useGroupMemberLimit } from '../../hooks/useGroupMemberLimit';
+import { GroupMemberLimit, type PickerButtonState } from '../../session/utils/GroupMemberLimit';
+import { GroupMemberLimitCopy } from '../../session/utils/GroupMemberLimitCopy';
+import { GroupMemberCapacity } from '../group/GroupMemberCapacity';
+import { TextWithProBadge } from '../group/TextWithProBadge';
+import { useShowSessionCTACbWithVariant } from './SessionCTA';
+import { CTAVariant } from './cta/types';
 
 type Props = {
   conversationId: string;
@@ -116,6 +123,16 @@ function ContactsToInvite({
   );
 }
 
+function InviteButtonContent({ state }: { state: PickerButtonState | null }) {
+  if (state?.kind === 'upgrade') {
+    return <TextWithProBadge before={tr('upgradeTo')} badgeDataTestId="group-limit-pro-badge" />;
+  }
+  if (state?.kind === 'overLimit') {
+    return <>{GroupMemberLimitCopy.groupMemberLimitOver(state.over)}</>;
+  }
+  return <>{tr('membersInviteTitle')}</>;
+}
+
 const InviteContactsDialogInner = (props: Props) => {
   const { conversationId } = props;
   const dispatch = getAppDispatch();
@@ -130,6 +147,20 @@ const InviteContactsDialogInner = (props: Props) => {
   const [shareHistory, setShareHistory] = useState(false);
 
   const { uniqueValues: selectedContacts, addTo, removeFrom, empty } = useSet<string>();
+  // Undefined for a community, which has no member limit.
+  const memberLimit = useGroupMemberLimit(conversationId);
+  const canRaiseLimit = useCanRaiseGroupMemberLimit(conversationId, memberLimit);
+  const showSessionCTA = useShowSessionCTACbWithVariant();
+  // Selecting past the limit is allowed, so that the button can say by how much, or offer Pro when
+  // it would raise the limit. Every contact listed here is not a member yet.
+  const buttonState = memberLimit
+    ? GroupMemberLimit.inviteButtonState({
+        selectedCount: selectedContacts.length,
+        count: memberLimit.count,
+        limit: memberLimit.limit,
+        canRaise: canRaiseLimit,
+      })
+    : null;
 
   if (isPrivate) {
     throw new Error('InviteContactsDialogInner must be a group');
@@ -143,6 +174,15 @@ const InviteContactsDialogInner = (props: Props) => {
   const onClickOK = () => {
     if (selectedContacts.length <= 0) {
       closeDialog();
+      return;
+    }
+    if (buttonState?.kind === 'upgrade') {
+      // The CTA opens in its own modal slot, so the selection is still here when it closes.
+      showSessionCTA(CTAVariant.PRO_GROUP_ADMIN);
+      return;
+    }
+    if (buttonState?.kind === 'overLimit') {
+      // The button is disabled, but Enter still gets here.
       return;
     }
     if (isPublic) {
@@ -186,12 +226,13 @@ const InviteContactsDialogInner = (props: Props) => {
       buttonChildren={
         <ModalActionsContainer buttonType={SessionButtonType.Simple}>
           <SessionButton
-            text={tr('membersInviteTitle')}
             buttonType={SessionButtonType.Simple}
-            disabled={!hasContacts}
+            disabled={!hasContacts || buttonState?.kind === 'overLimit'}
             onClick={onClickOK}
             dataTestId="session-confirm-ok-button"
-          />
+          >
+            <InviteButtonContent state={buttonState} />
+          </SessionButton>
           <SessionButton
             text={tr('cancel')}
             buttonColor={SessionButtonColor.Danger}
@@ -219,6 +260,12 @@ const InviteContactsDialogInner = (props: Props) => {
           </span>
         </>
       )}
+      {memberLimit ? (
+        <GroupMemberCapacity
+          total={memberLimit.count + selectedContacts.length}
+          limit={memberLimit.limit}
+        />
+      ) : null}
       <SessionSearchInput searchType="invite-contact-to" />
       {isSearch && !hasSearchResults ? (
         <NoResultsForSearch searchTerm={searchTerm || ''} />

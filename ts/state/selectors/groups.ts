@@ -1,4 +1,9 @@
-import { GroupPubkeyType, MemberStateGroupV2, PubkeyType } from 'libsession_util_nodejs';
+import {
+  GroupMemberLimitStatus,
+  GroupPubkeyType,
+  MemberStateGroupV2,
+  PubkeyType,
+} from 'libsession_util_nodejs';
 import { useSelector } from 'react-redux';
 import { sortBy } from 'lodash';
 import { useMemo } from 'react';
@@ -201,6 +206,23 @@ export function selectLibGroupNameOutsideRedux(convoId: string): string | undefi
 export function selectLibGroupMembersOutsideRedux(convoId: string): Array<string> {
   const state = window.inboxStore?.getState();
   return state ? selectLibMembersPubkeys(state, convoId) : [];
+}
+
+export function selectGroupMemberLimit(
+  state: StateType,
+  convoId?: string
+): GroupMemberLimitStatus | undefined {
+  if (!convoId || !PubKey.is03Pubkey(convoId)) {
+    return undefined;
+  }
+  return selectLibGroupsState(state).memberLimits[convoId];
+}
+
+export function selectGroupMemberLimitOutsideRedux(
+  convoId: string
+): GroupMemberLimitStatus | undefined {
+  const state = window.inboxStore?.getState();
+  return state ? selectGroupMemberLimit(state, convoId) : undefined;
 }
 
 export function selectLibGroupAdminsOutsideRedux(convoId: string): Array<string> {

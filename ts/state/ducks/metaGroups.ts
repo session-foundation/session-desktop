@@ -2,6 +2,7 @@
 import { createAsyncThunk, createSlice, PayloadAction } from '@reduxjs/toolkit';
 import {
   GroupInfoGet,
+  GroupMemberLimitStatus,
   GroupPubkeyType,
   PubkeyType,
   UserGroupsGet,
@@ -54,6 +55,8 @@ import type { StoreGroupMessageSubRequest } from '../../session/apis/snode_api/S
 import { sectionActions } from './section';
 import { processAvatarData } from '../../util/avatar/processAvatarData';
 import { getFeatureFlag } from './types/releasedFeaturesReduxTypes';
+import { GroupMemberLimitStatusFetcher } from '../../session/group/groupMemberLimitStatus';
+import { GroupMemberLimit } from '../../session/utils/GroupMemberLimit';
 import {
   SessionProfileResetAvatarGroupCommunity,
   SessionProfileSetAvatarDownloadedAny,
@@ -62,6 +65,12 @@ import {
 export type GroupState = {
   infos: Record<GroupPubkeyType, GroupInfoGet>;
   members: Record<GroupPubkeyType, Array<GroupMemberGetRedux>>;
+  /**
+   * The member count, limit and Pro status libsession last reported for each group. It also depends
+   * on the time and the revocation list, so it is fetched again when a screen showing it opens and
+   * when `proUntilMs` passes, not only when the configs change.
+   */
+  memberLimits: Record<GroupPubkeyType, GroupMemberLimitStatus>;
   memberChangesFromUIPending: boolean;
   nameChangesFromUIPending: boolean;
   avatarChangeFromUIPending: boolean;
@@ -75,6 +84,7 @@ export type GroupState = {
 export const initialGroupState: GroupState = {
   infos: {},
   members: {},
+  memberLimits: {},
   creationFromUIPending: false,
   memberChangesFromUIPending: false,
   nameChangesFromUIPending: false,
@@ -424,6 +434,69 @@ const refreshGroupDetailsFromWrapper = createAsyncThunk(
   }
 );
 
+// setTimeout overflows past about 24.8 days, and a proof can last longer than that. A timer that
+// fires early just fetches the status again and arms the next one.
+const MAX_PRO_UNTIL_TIMER_MS = 24 * 3600 * 1000;
+const proUntilTimers = new Map<GroupPubkeyType, ReturnType<typeof setTimeout>>();
+
+/**
+ * Nothing changes in the configs when a group's last valid admin proof expires, so a timer to
+ * `proUntilMs` is what fetches the status again then.
+ */
+function armProUntilTimer(groupPk: GroupPubkeyType, status: GroupMemberLimitStatus) {
+  const existing = proUntilTimers.get(groupPk);
+  if (existing) {
+    clearTimeout(existing);
+    proUntilTimers.delete(groupPk);
+  }
+  if (!status.pro || status.proUntilMs === null) {
+    return;
+  }
+  // libsession counts the group as Pro up to and including `proUntilMs`, so fetch just after it.
+  const delay = Math.min(
+    Math.max(status.proUntilMs - NetworkTime.now() + 1000, 1000),
+    MAX_PRO_UNTIL_TIMER_MS
+  );
+  proUntilTimers.set(
+    groupPk,
+    setTimeout(() => {
+      proUntilTimers.delete(groupPk);
+      window.inboxStore?.dispatch(refreshGroupMemberLimit({ groupPk }) as any);
+    }, delay)
+  );
+}
+
+/**
+ * Fetches the group's member count, limit and Pro status from libsession.
+ */
+const refreshGroupMemberLimit = createAsyncThunk(
+  'group/refreshGroupMemberLimit',
+  async (
+    { groupPk }: { groupPk: GroupPubkeyType },
+    payloadCreator
+  ): Promise<{ groupPk: GroupPubkeyType; status: GroupMemberLimitStatus | null }> => {
+    try {
+      const status = await GroupMemberLimitStatusFetcher.getStatus(groupPk);
+      const before = (payloadCreator.getState() as StateType).groups.memberLimits[groupPk];
+      armProUntilTimer(groupPk, status);
+      const nowMs = NetworkTime.now();
+      if (
+        GroupMemberLimit.isGroupProAt(before, nowMs) !==
+        GroupMemberLimit.isGroupProAt(status, nowMs)
+      ) {
+        // The conversation's badge is projected from the model, which reads this status.
+        setTimeout(() => ConvoHub.use().get(groupPk)?.triggerUIRefresh(), 0);
+      }
+      return { groupPk, status };
+    } catch (e) {
+      window.log.warn(
+        `refreshGroupMemberLimit of ${ed25519Str(groupPk)} failed with: ${e.message}`
+      );
+      return { groupPk, status: null };
+    }
+  }
+);
+
 function validateMemberAddChange({
   groupPk,
   withHistory: addMembersWithHistory,
@@ -583,6 +656,21 @@ async function handleMemberAddedFromUI({
     withoutHistory: addMembersWithoutHistory,
     groupPk,
   });
+
+  // The UI already keeps the selection within the limit, but another admin can add members while
+  // it is open, so libsession decides here, before anything is changed.
+  const addCount = GroupMemberLimit.countNewlyCounting(
+    withHistory.concat(withoutHistory),
+    await MetaGroupWrapperActions.memberGetAll(groupPk)
+  );
+  if (addCount > 0 && !(await GroupMemberLimitStatusFetcher.canAdd(groupPk, addCount))) {
+    const { limit } = await GroupMemberLimitStatusFetcher.getStatus(groupPk);
+    ToastUtils.pushGroupMemberLimit(limit);
+    window.log.warn(
+      `handleMemberAddedFromUI: adding ${addCount} to ${ed25519Str(groupPk)} would exceed its limit of ${limit}`
+    );
+    return false;
+  }
   // first, get the unrevoke requests for people who are added
   const { revokeSubRequest, unrevokeSubRequest } =
     await GroupPendingRemovals.getPendingRevokeParams({
@@ -1463,6 +1551,7 @@ const currentDeviceGroupAvatarRemoval = createAsyncThunk(
 function deleteGroupPkEntriesFromState(state: GroupState, groupPk: GroupPubkeyType) {
   delete state.infos[groupPk];
   delete state.members[groupPk];
+  delete state.memberLimits[groupPk];
 }
 
 function refreshConvosModelProps(convoIds: Array<string>) {
@@ -1476,6 +1565,10 @@ function refreshConvosModelProps(convoIds: Array<string>) {
    */
   setTimeout(() => {
     convoIds.map(id => ConvoHub.use().get(id)).map(c => c?.triggerUIRefresh());
+    // Any change to a group's configs can change its member count or Pro status.
+    convoIds
+      .filter(PubKey.is03Pubkey)
+      .forEach(groupPk => window.inboxStore?.dispatch(refreshGroupMemberLimit({ groupPk }) as any));
   }, 1000);
 }
 
@@ -1492,6 +1585,7 @@ const metaGroupSlice = createSlice({
     ) {
       delete state.infos[payload.groupPk];
       delete state.members[payload.groupPk];
+      delete state.memberLimits[payload.groupPk];
     },
     addSelectedGroupMember(
       state: GroupState,
@@ -1532,6 +1626,13 @@ const metaGroupSlice = createSlice({
     },
   },
   extraReducers: builder => {
+    builder.addCase(refreshGroupMemberLimit.fulfilled, (state, action) => {
+      const { groupPk, status } = action.payload;
+      if (status) {
+        state.memberLimits[groupPk] = status;
+      }
+      return state;
+    });
     builder.addCase(initNewGroupInWrapper.fulfilled, (state, action) => {
       const { groupPk, infos, members } = action.payload;
       state.infos[groupPk] = infos;
@@ -1756,6 +1857,7 @@ export const groupInfoActions = {
   initNewGroupInWrapper,
   loadMetaDumpsFromDB,
   refreshGroupDetailsFromWrapper,
+  refreshGroupMemberLimit,
   handleUserGroupUpdate,
   currentDeviceGroupMembersChange,
   inviteResponseReceived,

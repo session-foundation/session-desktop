@@ -514,6 +514,29 @@ export const MetaGroupWrapperActions: MetaGroupWrapperActionsCalls = {
     callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'infoDestroy']) as Promise<
       ReturnType<MetaGroupWrapperActionsCalls['infoDestroy']>
     >,
+  infoSetAdminProProof: async (
+    groupPk: GroupPubkeyType,
+    adminSessionId: PubkeyType,
+    proConfig: Parameters<MetaGroupWrapperActionsCalls['infoSetAdminProProof']>[2]
+  ) =>
+    callLibSessionWorker([
+      `MetaGroupConfig-${groupPk}`,
+      'infoSetAdminProProof',
+      adminSessionId,
+      proConfig,
+    ]) as Promise<ReturnType<MetaGroupWrapperActionsCalls['infoSetAdminProProof']>>,
+  infoGetAdminProProof: async (groupPk: GroupPubkeyType, adminSessionId: PubkeyType) =>
+    callLibSessionWorker([
+      `MetaGroupConfig-${groupPk}`,
+      'infoGetAdminProProof',
+      adminSessionId,
+    ]) as Promise<ReturnType<MetaGroupWrapperActionsCalls['infoGetAdminProProof']>>,
+  infoEraseAdminProProof: async (groupPk: GroupPubkeyType, adminSessionId: PubkeyType) =>
+    callLibSessionWorker([
+      `MetaGroupConfig-${groupPk}`,
+      'infoEraseAdminProProof',
+      adminSessionId,
+    ]) as Promise<ReturnType<MetaGroupWrapperActionsCalls['infoEraseAdminProProof']>>,
 
   /** GroupMembers wrapper specific actions */
   memberGet: async (groupPk: GroupPubkeyType, pubkeyHex: PubkeyType) =>
@@ -543,6 +566,20 @@ export const MetaGroupWrapperActions: MetaGroupWrapperActionsCalls = {
   memberEraseAndRekey: async (groupPk: GroupPubkeyType, members: Array<PubkeyType>) =>
     callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'memberEraseAndRekey', members]) as Promise<
       ReturnType<MetaGroupWrapperActionsCalls['memberEraseAndRekey']>
+    >,
+  memberLimit: async (
+    groupPk: GroupPubkeyType,
+    args: Parameters<MetaGroupWrapperActionsCalls['memberLimit']>[1]
+  ) =>
+    callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'memberLimit', args]) as Promise<
+      ReturnType<MetaGroupWrapperActionsCalls['memberLimit']>
+    >,
+  memberLimitCanAdd: async (
+    groupPk: GroupPubkeyType,
+    args: Parameters<MetaGroupWrapperActionsCalls['memberLimitCanAdd']>[1]
+  ) =>
+    callLibSessionWorker([`MetaGroupConfig-${groupPk}`, 'memberLimitCanAdd', args]) as Promise<
+      ReturnType<MetaGroupWrapperActionsCalls['memberLimitCanAdd']>
     >,
   membersMarkPendingRemoval: async (
     groupPk: GroupPubkeyType,

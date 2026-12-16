@@ -264,6 +264,9 @@ declare module 'react' {
 
   type SessionDataTestId =
     | 'group-member-status-text'
+    | 'group-member-count'
+    | 'group-member-count-bar'
+    | 'group-limit-pro-badge'
     | 'loading-spinner'
     | 'session-toast'
     | 'loading-animation'
