@@ -313,24 +313,72 @@ function isGroupProAt(
 }
 
 /**
- * Whether to rewrite our proof in a group, when our proof is renewed or as a periodic catch-up. Only
- * a group we have already upgraded gets it: storing it is what tells the members that we have Pro,
- * so a group we never upgraded must not get it this way. Only a later expiry replaces the stored
- * proof: the hourly catch-up sees the same proof every time, and a device that has not synced the
- * renewal yet holds an older one.
+ * Whether our plan is in its grace period at `nowMs`. The access expiry is the date the plan is paid
+ * through, and the Pro backend keeps serving the plan for the grace period after it, so Pro features
+ * stay on from the expiry until the expiry plus the grace period, that end excluded.
  */
-function shouldRefreshOurProof({
+function planInGracePeriod({
+  accessExpiryMs,
+  gracePeriodMs,
+  nowMs,
+}: {
+  accessExpiryMs: number | null;
+  gracePeriodMs: number;
+  nowMs: number;
+}): boolean {
+  if (!accessExpiryMs || gracePeriodMs <= 0) {
+    return false;
+  }
+  return nowMs >= accessExpiryMs && nowMs < accessExpiryMs + gracePeriodMs;
+}
+
+export type OurStoredProofUpdate = 'write' | 'erase' | null;
+
+/**
+ * What to do with our proof entry in a group, when our proof is renewed or as a periodic catch-up.
+ * Only a group we have already upgraded is touched, and only while we are an admin: storing a proof
+ * tells every member that we have Pro, so a group we never upgraded must not get it this way.
+ *
+ * - `write`: our usable proof replaces the stored one. Either ours expires later, after a renewal,
+ *   or the stored one has expired or been revoked. Only a later expiry replaces a valid entry: the
+ *   hourly catch-up sees the same proof every time, and a device that has not synced the renewal
+ *   yet holds an older one.
+ * - `erase`: the stored one has expired or been revoked, we have no usable proof to put in its
+ *   place, our plan doesn't read active, and it isn't in its grace period either. The entry no
+ *   longer makes the group Pro, but it still tells every member that we had Pro. While our plan
+ *   reads active, the renewed proof is on its way, and the refresh that follows it writes it here,
+ *   so the entry is kept for it. It is also kept during the grace period, as Pro features stay on
+ *   until the grace period ends.
+ * - null: leave the entry as it is.
+ */
+function ourStoredProofUpdate({
   weAreAdmin,
-  storedExpiryMs,
+  stored,
   ourExpiryMs,
+  ourPlanReadsActive,
+  ourPlanInGracePeriod,
+  nowMs,
 }: {
   weAreAdmin: boolean;
-  storedExpiryMs: number | null;
+  stored: { expiryMs: number; revoked: boolean } | null;
   ourExpiryMs: number | null;
-}): boolean {
-  return (
-    weAreAdmin && storedExpiryMs !== null && ourExpiryMs !== null && ourExpiryMs > storedExpiryMs
-  );
+  ourPlanReadsActive: boolean;
+  ourPlanInGracePeriod: boolean;
+  nowMs: number;
+}): OurStoredProofUpdate {
+  if (!weAreAdmin || !stored) {
+    return null;
+  }
+  const storedIsValid = isUpgradedByUs({
+    weAreAdmin,
+    ourStoredProof: stored,
+    revoked: stored.revoked,
+    nowMs,
+  });
+  if (ourExpiryMs !== null && (!storedIsValid || ourExpiryMs > stored.expiryMs)) {
+    return 'write';
+  }
+  return storedIsValid || ourPlanReadsActive || ourPlanInGracePeriod ? null : 'erase';
 }
 
 export const GroupMemberLimit = {
@@ -347,5 +395,6 @@ export const GroupMemberLimit = {
   ourProIsLoading,
   countNewlyCounting,
   isGroupProAt,
-  shouldRefreshOurProof,
+  planInGracePeriod,
+  ourStoredProofUpdate,
 };

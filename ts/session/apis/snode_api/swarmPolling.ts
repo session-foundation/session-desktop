@@ -661,7 +661,8 @@ export class SwarmPolling {
       // starts no cooldown, so the next poll sends it again.
       if (PubKey.is03Pubkey(pubkey) && pollExtendsConfigTtls) {
         void ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(pubkey);
-        // Catches up a renewal of our proof that this group missed, at the same hourly cadence.
+        // Catches up a renewal of our proof that this group missed, or takes out our entry once it
+        // has lapsed, at the same hourly cadence.
         void GroupAdminProProof.refreshOurProof(pubkey);
       }
     }

@@ -13,6 +13,8 @@ import { GroupSync } from '../utils/job_runners/jobs/GroupSyncJob';
 import { ed25519Str } from '../utils/String';
 import { ProRevocationCache } from '../revocation_list/pro_revocation_list';
 import { NetworkTime } from '../../util/NetworkTime';
+import { getFeatureFlag } from '../../state/ducks/types/releasedFeaturesReduxTypes';
+import { selectWeAreProUser } from '../../hooks/useHasPro';
 
 /**
  * Our proof as the user config holds it, or null if we have no proof that entitles us to Pro now.
@@ -60,30 +62,73 @@ async function weAreAdminOf(groupPk: GroupPubkeyType): Promise<boolean> {
 }
 
 /**
- * Rewrites our proof in the group if we stored one there before and ours has been renewed since,
- * then pushes the info config if that changed it. Never rekeys: the info config is pushed with the
- * current key.
+ * Whether our plan reads active, as the Pro screens show it. True while the store isn't there yet,
+ * so that nothing is erased on a guess.
+ */
+function ourPlanReadsActive(): boolean {
+  const state = window.inboxStore?.getState();
+  if (!state) {
+    return true;
+  }
+  return getFeatureFlag('proAvailable') && selectWeAreProUser(state);
+}
+
+/**
+ * Whether our plan is in its grace period, from the access expiry and the grace period held in our
+ * user config (see `GroupMemberLimit.planInGracePeriod`), or because the debug mock says so, as the
+ * Pro settings do. True while the user config isn't loaded yet, so that nothing is erased on a guess.
+ */
+function ourPlanInGracePeriod(nowMs: number): boolean {
+  if (getFeatureFlag('mockCurrentUserHasProInGracePeriod')) {
+    return true;
+  }
+  try {
+    const { proAccessExpiry, proGracePeriod } = getCachedUserConfig();
+    return GroupMemberLimit.planInGracePeriod({
+      accessExpiryMs: proAccessExpiry ?? null,
+      gracePeriodMs: proGracePeriod ?? 0,
+      nowMs,
+    });
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Keeps our proof entry in a group we upgraded current: rewrites it once ours has been renewed, and
+ * erases it once it has expired or been revoked, with no usable proof of ours to replace it, no
+ * active plan that would bring one and no grace period left on our plan (see
+ * `GroupMemberLimit.ourStoredProofUpdate`). Pushes the info config if that changed it. Never rekeys:
+ * the info config is pushed with the current key.
  */
 async function refreshOurProof(groupPk: GroupPubkeyType): Promise<void> {
   try {
+    const us = UserUtils.getOurPubKeyStrFromCache();
+    const stored = await MetaGroupWrapperActions.infoGetAdminProProof(groupPk, us);
+    if (!stored) {
+      return;
+    }
+    await ProRevocationCache.loadFromDbIfNeeded();
     const ours = ourUsableProConfig();
-    if (!ours) {
+    const nowMs = NetworkTime.now();
+    const update = GroupMemberLimit.ourStoredProofUpdate({
+      weAreAdmin: await weAreAdminOf(groupPk),
+      stored: {
+        expiryMs: stored.proProof.expiryMs,
+        revoked: ProRevocationCache.isB64HashEffectivelyRevoked(stored.proProof.revocationTagB64),
+      },
+      ourExpiryMs: ours?.proProof.expiryMs ?? null,
+      ourPlanReadsActive: ourPlanReadsActive(),
+      ourPlanInGracePeriod: ourPlanInGracePeriod(nowMs),
+      nowMs,
+    });
+    if (update === 'write' && ours) {
+      await MetaGroupWrapperActions.infoSetAdminProProof(groupPk, us, ours);
+    } else if (update === 'erase') {
+      await MetaGroupWrapperActions.infoEraseAdminProProof(groupPk, us);
+    } else {
       return;
     }
-    const stored = await MetaGroupWrapperActions.infoGetAdminProProof(
-      groupPk,
-      UserUtils.getOurPubKeyStrFromCache()
-    );
-    if (
-      !GroupMemberLimit.shouldRefreshOurProof({
-        weAreAdmin: await weAreAdminOf(groupPk),
-        storedExpiryMs: stored?.proProof.expiryMs ?? null,
-        ourExpiryMs: ours.proProof.expiryMs,
-      })
-    ) {
-      return;
-    }
-    await writeOurProof(groupPk);
     if (await MetaGroupWrapperActions.needsPush(groupPk)) {
       await LibSessionUtil.saveDumpsToDb(groupPk);
       await GroupSync.queueNewJobIfNeeded(groupPk);

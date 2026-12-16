@@ -404,58 +404,222 @@ describe('GroupMemberLimit', () => {
     });
   });
 
-  describe('shouldRefreshOurProof', () => {
+  describe('ourStoredProofUpdate', () => {
+    const nowMs = 10_000;
+    const validStored = { expiryMs: 20_000, revoked: false };
+    const expiredStored = { expiryMs: 5_000, revoked: false };
+    const revokedStored = { expiryMs: 20_000, revoked: true };
+
     it('replaces our stored proof with a renewed one in a group we administer', () => {
       expect(
-        GroupMemberLimit.shouldRefreshOurProof({
+        GroupMemberLimit.ourStoredProofUpdate({
           weAreAdmin: true,
-          storedExpiryMs: 1_000,
-          ourExpiryMs: 2_000,
+          stored: validStored,
+          ourExpiryMs: 30_000,
+          ourPlanReadsActive: false,
+          ourPlanInGracePeriod: false,
+          nowMs,
         })
-      ).to.equal(true);
+      ).to.equal('write');
     });
 
     it('never adds our proof to a group we did not upgrade', () => {
       expect(
-        GroupMemberLimit.shouldRefreshOurProof({
+        GroupMemberLimit.ourStoredProofUpdate({
           weAreAdmin: true,
-          storedExpiryMs: null,
-          ourExpiryMs: 2_000,
+          stored: null,
+          ourExpiryMs: 30_000,
+          ourPlanReadsActive: false,
+          ourPlanInGracePeriod: false,
+          nowMs,
         })
-      ).to.equal(false);
+      ).to.equal(null);
     });
 
-    it('leaves the same proof, or a later one, alone', () => {
+    it('leaves a valid entry alone unless ours expires later', () => {
       expect(
-        GroupMemberLimit.shouldRefreshOurProof({
+        GroupMemberLimit.ourStoredProofUpdate({
           weAreAdmin: true,
-          storedExpiryMs: 2_000,
-          ourExpiryMs: 2_000,
+          stored: validStored,
+          ourExpiryMs: validStored.expiryMs,
+          ourPlanReadsActive: false,
+          ourPlanInGracePeriod: false,
+          nowMs,
         })
-      ).to.equal(false);
+      ).to.equal(null);
       expect(
-        GroupMemberLimit.shouldRefreshOurProof({
+        GroupMemberLimit.ourStoredProofUpdate({
           weAreAdmin: true,
-          storedExpiryMs: 3_000,
-          ourExpiryMs: 2_000,
+          stored: validStored,
+          ourExpiryMs: 15_000,
+          ourPlanReadsActive: false,
+          ourPlanInGracePeriod: false,
+          nowMs,
         })
-      ).to.equal(false);
-    });
-
-    it('does nothing once we are no longer an admin, or have no proof', () => {
+      ).to.equal(null);
       expect(
-        GroupMemberLimit.shouldRefreshOurProof({
-          weAreAdmin: false,
-          storedExpiryMs: 1_000,
-          ourExpiryMs: 2_000,
-        })
-      ).to.equal(false);
-      expect(
-        GroupMemberLimit.shouldRefreshOurProof({
+        GroupMemberLimit.ourStoredProofUpdate({
           weAreAdmin: true,
-          storedExpiryMs: 1_000,
+          stored: validStored,
           ourExpiryMs: null,
+          ourPlanReadsActive: false,
+          ourPlanInGracePeriod: false,
+          nowMs,
         })
+      ).to.equal(null);
+    });
+
+    it('erases an expired entry when we have no usable proof', () => {
+      expect(
+        GroupMemberLimit.ourStoredProofUpdate({
+          weAreAdmin: true,
+          stored: expiredStored,
+          ourExpiryMs: null,
+          ourPlanReadsActive: false,
+          ourPlanInGracePeriod: false,
+          nowMs,
+        })
+      ).to.equal('erase');
+    });
+
+    it('keeps an entry up to and including its expiry, as libsession counts it', () => {
+      expect(
+        GroupMemberLimit.ourStoredProofUpdate({
+          weAreAdmin: true,
+          stored: expiredStored,
+          ourExpiryMs: null,
+          ourPlanReadsActive: false,
+          ourPlanInGracePeriod: false,
+          nowMs: expiredStored.expiryMs,
+        })
+      ).to.equal(null);
+    });
+
+    it('erases a revoked entry when we have no usable proof', () => {
+      expect(
+        GroupMemberLimit.ourStoredProofUpdate({
+          weAreAdmin: true,
+          stored: revokedStored,
+          ourExpiryMs: null,
+          ourPlanReadsActive: false,
+          ourPlanInGracePeriod: false,
+          nowMs,
+        })
+      ).to.equal('erase');
+    });
+
+    it('replaces an expired or revoked entry with our usable proof rather than erasing it', () => {
+      expect(
+        GroupMemberLimit.ourStoredProofUpdate({
+          weAreAdmin: true,
+          stored: expiredStored,
+          ourExpiryMs: 30_000,
+          ourPlanReadsActive: false,
+          ourPlanInGracePeriod: false,
+          nowMs,
+        })
+      ).to.equal('write');
+      // A new proof after a refund and a new purchase can expire before the revoked one would have.
+      expect(
+        GroupMemberLimit.ourStoredProofUpdate({
+          weAreAdmin: true,
+          stored: revokedStored,
+          ourExpiryMs: 15_000,
+          ourPlanReadsActive: false,
+          ourPlanInGracePeriod: false,
+          nowMs,
+        })
+      ).to.equal('write');
+    });
+
+    it('keeps an expired or revoked entry while our plan reads active, for the renewal to replace', () => {
+      for (const stored of [expiredStored, revokedStored]) {
+        expect(
+          GroupMemberLimit.ourStoredProofUpdate({
+            weAreAdmin: true,
+            stored,
+            ourExpiryMs: null,
+            ourPlanReadsActive: true,
+            ourPlanInGracePeriod: false,
+            nowMs,
+          })
+        ).to.equal(null);
+        expect(
+          GroupMemberLimit.ourStoredProofUpdate({
+            weAreAdmin: true,
+            stored,
+            ourExpiryMs: 30_000,
+            ourPlanReadsActive: true,
+            ourPlanInGracePeriod: false,
+            nowMs,
+          })
+        ).to.equal('write');
+      }
+    });
+
+    it('writes nothing once we are no longer an admin', () => {
+      for (const stored of [validStored, expiredStored, revokedStored]) {
+        for (const ourExpiryMs of [null, 30_000]) {
+          for (const ourPlanReadsActive of [false, true]) {
+            expect(
+              GroupMemberLimit.ourStoredProofUpdate({
+                weAreAdmin: false,
+                stored,
+                ourExpiryMs,
+                ourPlanReadsActive,
+                ourPlanInGracePeriod: false,
+                nowMs,
+              })
+            ).to.equal(null);
+          }
+        }
+      }
+    });
+
+    it('keeps an expired or revoked entry while our plan is in its grace period', () => {
+      for (const stored of [expiredStored, revokedStored]) {
+        expect(
+          GroupMemberLimit.ourStoredProofUpdate({
+            weAreAdmin: true,
+            stored,
+            ourExpiryMs: null,
+            ourPlanReadsActive: false,
+            ourPlanInGracePeriod: true,
+            nowMs,
+          })
+        ).to.equal(null);
+      }
+    });
+  });
+
+  describe('planInGracePeriod', () => {
+    const accessExpiryMs = 10_000;
+    const gracePeriodMs = 5_000;
+
+    it('is true from the access expiry until the grace period ends, that end excluded', () => {
+      expect(
+        GroupMemberLimit.planInGracePeriod({ accessExpiryMs, gracePeriodMs, nowMs: 10_000 })
+      ).to.equal(true);
+      expect(
+        GroupMemberLimit.planInGracePeriod({ accessExpiryMs, gracePeriodMs, nowMs: 14_999 })
+      ).to.equal(true);
+      expect(
+        GroupMemberLimit.planInGracePeriod({ accessExpiryMs, gracePeriodMs, nowMs: 15_000 })
+      ).to.equal(false);
+    });
+
+    it('is false before the access expiry, while the plan is paid for', () => {
+      expect(
+        GroupMemberLimit.planInGracePeriod({ accessExpiryMs, gracePeriodMs, nowMs: 9_999 })
+      ).to.equal(false);
+    });
+
+    it('is false without a grace period or an access expiry', () => {
+      expect(
+        GroupMemberLimit.planInGracePeriod({ accessExpiryMs, gracePeriodMs: 0, nowMs: 10_000 })
+      ).to.equal(false);
+      expect(
+        GroupMemberLimit.planInGracePeriod({ accessExpiryMs: null, gracePeriodMs, nowMs: 10_000 })
       ).to.equal(false);
     });
   });
