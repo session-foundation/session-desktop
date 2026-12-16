@@ -190,8 +190,16 @@ function getDescription(variant: ProCTAVariant, userHasProExpired: boolean): Rea
       );
     }
 
-    // TODO: Group CTA string dont all exist yet and need to be implemented later
     case CTAVariant.PRO_GROUP_NON_ADMIN:
+      return (
+        <span>
+          {GroupMemberLimitCopy.proGroupUpgradeNonAdmin(
+            LIBSESSION_CONSTANTS.GROUP_MEMBER_LIMIT_PRO
+          )}
+        </span>
+      );
+
+    // TODO: Group CTA string dont all exist yet and need to be implemented later
     case CTAVariant.PRO_GROUP_ACTIVATED:
       return (
         <span>

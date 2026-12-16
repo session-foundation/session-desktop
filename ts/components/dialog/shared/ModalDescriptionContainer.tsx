@@ -12,14 +12,19 @@ const StyledModalDescriptionContainer = styled.div`
   font-size: var(--font-size-md);
 `;
 
-export function ModalDescription(props: {
-  localizerProps: TrArgs & WithAsTag & WithClassName;
-  dataTestId: SessionDataTestId;
-  style?: CSSProperties;
-}) {
+export function ModalDescription(
+  props: {
+    dataTestId: SessionDataTestId;
+    style?: CSSProperties;
+  } & (
+    | { localizerProps: TrArgs & WithAsTag & WithClassName }
+    // Copy that has no token yet: it is English only, so it must get a token before release.
+    | { rawText: string }
+  )
+) {
   return (
     <StyledModalDescriptionContainer data-testid={props.dataTestId} style={props.style}>
-      <Localizer {...props.localizerProps} />
+      {'rawText' in props ? props.rawText : <Localizer {...props.localizerProps} />}
     </StyledModalDescriptionContainer>
   );
 }

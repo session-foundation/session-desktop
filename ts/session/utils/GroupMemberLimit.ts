@@ -55,6 +55,8 @@ function capacityLevel(total: number, limit: number): CapacityLevel {
  *   usable yet. The button reads as it would with the proof, and explains in a toast instead.
  * - `upgrade`: the selection doesn't fit, and buying Pro would raise the limit, so the button opens
  *   the larger-groups Pro CTA.
+ * - `upgradeGroup` (invite only): the selection doesn't fit, but would once we upgrade the group
+ *   with our Pro, so the button does that, after a confirmation, and then invites.
  * - `overLimit`: the selection doesn't fit and Pro can't help. The button is disabled and says how
  *   many members too many are selected.
  */
@@ -64,6 +66,7 @@ export type PickerButtonState =
   | { kind: 'submitPro' }
   | { kind: 'proLoading' }
   | { kind: 'upgrade' }
+  | { kind: 'upgradeGroup' }
   | { kind: 'overLimit'; over: number };
 
 /**
@@ -381,6 +384,101 @@ function ourStoredProofUpdate({
   return storedIsValid || ourPlanReadsActive || ourPlanInGracePeriod ? null : 'erase';
 }
 
+export type UpgradeGroupAction = 'upgrade' | 'proLoading' | 'adminCta' | 'askAnAdmin' | null;
+
+/**
+ * Whether we can upgrade the group with our own Pro: we are an admin with a usable proof, or with an
+ * active plan whose proof is loading (see `ourProIsLoading`), and the group isn't Pro yet. A group
+ * upgrades only when an admin chooses to, as storing the proof tells every member that admin has Pro.
+ */
+function canUpgradeWithOurPro({
+  weAreAdmin,
+  proEnabled,
+  groupIsPro,
+  weHaveProAccess,
+  weHaveActivePlan,
+}: {
+  weAreAdmin: boolean;
+  proEnabled: boolean;
+  groupIsPro: boolean;
+  weHaveProAccess: boolean;
+  weHaveActivePlan: boolean;
+}): boolean {
+  return weAreAdmin && proEnabled && !groupIsPro && (weHaveProAccess || weHaveActivePlan);
+}
+
+/**
+ * The "Upgrade Group" row in a group's settings, or null to hide it. Nothing shows while Pro is off
+ * or once the group is Pro.
+ *
+ * - `upgrade`: we are an admin with a usable proof, so the row upgrades the group.
+ * - `proLoading`: we are an admin whose active plan has no usable proof yet, so the row explains in a
+ *   toast that our Pro status is still being checked.
+ * - `adminCta`: we are an admin without an active plan, so the row sells Pro (or its renewal).
+ * - `askAnAdmin`: we aren't an admin and the group is nearly full or full (the bar is orange or red),
+ *   so the row says to ask an admin to upgrade it.
+ */
+function upgradeGroupAction({
+  weAreAdmin,
+  proEnabled,
+  groupIsPro,
+  weHaveProAccess,
+  weHaveActivePlan,
+  count,
+  limit,
+}: {
+  weAreAdmin: boolean;
+  proEnabled: boolean;
+  groupIsPro: boolean;
+  weHaveProAccess: boolean;
+  weHaveActivePlan: boolean;
+  count: number;
+  limit: number;
+}): UpgradeGroupAction {
+  if (!proEnabled || groupIsPro) {
+    return null;
+  }
+  if (weAreAdmin) {
+    if (weHaveProAccess) {
+      return 'upgrade';
+    }
+    return weHaveActivePlan ? 'proLoading' : 'adminCta';
+  }
+  return capacityLevel(count, limit) === 'normal' ? null : 'askAnAdmin';
+}
+
+/**
+ * The invite button's state once upgrading the group with our Pro is possible. Past the group's
+ * limit but within the Pro limit, the button offers to upgrade the group, then invites the
+ * selection, or says our Pro status is still being checked if it is (see `ourProIsLoading`). Past
+ * the Pro limit too, upgrading wouldn't be enough, so the button states the overflow.
+ */
+function inviteButtonStateWithUpgrade({
+  selectedCount,
+  count,
+  limit,
+  canRaise,
+  canUpgrade,
+  proLoading,
+}: {
+  selectedCount: number;
+  count: number;
+  limit: number;
+  canRaise: boolean;
+  canUpgrade: boolean;
+  proLoading: boolean;
+}): PickerButtonState {
+  const state = inviteButtonState({ selectedCount, count, limit, canRaise });
+  if (
+    state.kind === 'overLimit' &&
+    canUpgrade &&
+    count + selectedCount <= LIBSESSION_CONSTANTS.GROUP_MEMBER_LIMIT_PRO
+  ) {
+    return { kind: proLoading ? 'proLoading' : 'upgradeGroup' };
+  }
+  return state;
+}
+
 export const GroupMemberLimit = {
   withProAvailability,
   isUpgradedByUs,
@@ -397,4 +495,7 @@ export const GroupMemberLimit = {
   isGroupProAt,
   planInGracePeriod,
   ourStoredProofUpdate,
+  canUpgradeWithOurPro,
+  upgradeGroupAction,
+  inviteButtonStateWithUpgrade,
 };

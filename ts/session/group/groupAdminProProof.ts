@@ -10,6 +10,7 @@ import {
 import { GroupMemberLimit } from '../utils/GroupMemberLimit';
 import { LibSessionUtil } from '../utils/libsession/libsession_utils';
 import { GroupSync } from '../utils/job_runners/jobs/GroupSyncJob';
+import { RunJobResult } from '../utils/job_runners/PersistedJob';
 import { ed25519Str } from '../utils/String';
 import { ProRevocationCache } from '../revocation_list/pro_revocation_list';
 import { NetworkTime } from '../../util/NetworkTime';
@@ -185,9 +186,90 @@ async function countGroupsUpgradedByUs(): Promise<number> {
   return count;
 }
 
+/**
+ * Upgrades the group, at our request, by storing our proof in it and pushing the info config.
+ * Returns false if we have no usable proof.
+ */
+async function upgradeGroup(groupPk: GroupPubkeyType): Promise<boolean> {
+  if (!(await writeOurProof(groupPk))) {
+    return false;
+  }
+  await LibSessionUtil.saveDumpsToDb(groupPk);
+  await GroupSync.queueNewJobIfNeeded(groupPk);
+  return true;
+}
+
+/**
+ * Whether our own proof entry is stored in the group, valid or not.
+ */
+async function ourProofIsStored(groupPk: GroupPubkeyType): Promise<boolean> {
+  return !!(await MetaGroupWrapperActions.infoGetAdminProProof(
+    groupPk,
+    UserUtils.getOurPubKeyStrFromCache()
+  ));
+}
+
+/**
+ * Removes our proof from the group, at our request, and pushes the info config. The group stays Pro
+ * if another admin's proof is stored, and nobody is removed from a group left over its limit. Never
+ * rekeys. Returns false if no proof of ours was stored.
+ */
+async function removeOurProof(groupPk: GroupPubkeyType): Promise<boolean> {
+  if (
+    !(await MetaGroupWrapperActions.infoEraseAdminProProof(
+      groupPk,
+      UserUtils.getOurPubKeyStrFromCache()
+    ))
+  ) {
+    return false;
+  }
+  await LibSessionUtil.saveDumpsToDb(groupPk);
+  await GroupSync.queueNewJobIfNeeded(groupPk);
+  return true;
+}
+
+/**
+ * Removes our proof from a group we administer before we leave or delete it, so that the group
+ * stops telling its members we have Pro. The push happens now, as the keys to sign and encrypt it
+ * are gone once we have left. A failure is logged and doesn't stop us leaving.
+ */
+async function removeOurProofBeforeLeaving(groupPk: GroupPubkeyType): Promise<void> {
+  try {
+    if (!(await weAreAdminOf(groupPk))) {
+      return;
+    }
+    if (
+      !(await MetaGroupWrapperActions.infoEraseAdminProProof(
+        groupPk,
+        UserUtils.getOurPubKeyStrFromCache()
+      ))
+    ) {
+      return;
+    }
+    const result = await GroupSync.pushChangesToGroupSwarmIfNeeded({
+      groupPk,
+      extraStoreRequests: [],
+      allow401s: false,
+    });
+    if (result !== RunJobResult.Success) {
+      window.log.warn(
+        `removeOurProofBeforeLeaving of ${ed25519Str(groupPk)}: push did not succeed`
+      );
+    }
+  } catch (e) {
+    window.log.warn(
+      `removeOurProofBeforeLeaving of ${ed25519Str(groupPk)} failed with: ${e.message}`
+    );
+  }
+}
+
 export const GroupAdminProProof = {
   ourUsableProConfig,
   writeOurProof,
+  upgradeGroup,
+  ourProofIsStored,
+  removeOurProof,
+  removeOurProofBeforeLeaving,
   refreshOurProof,
   refreshOurProofInAllGroups,
   countGroupsUpgradedByUs,

@@ -34,7 +34,13 @@ import { ToastUtils } from '../../session/utils';
 import { StyledContactListInModal } from '../list/StyledContactList';
 import { getFeatureFlag } from '../../state/ducks/types/releasedFeaturesReduxTypes';
 import { isEnterKey } from '../../util/keyboardShortcuts';
-import { useCanRaiseGroupMemberLimit, useGroupMemberLimit } from '../../hooks/useGroupMemberLimit';
+import {
+  useCanRaiseGroupMemberLimit,
+  useCanUpgradeGroupWithOurPro,
+  useGroupMemberLimit,
+  useOurProIsLoading,
+} from '../../hooks/useGroupMemberLimit';
+import { useShowUpgradeGroupConfirmCb } from '../menuAndSettingsHooks/useShowUpgradeGroupConfirm';
 import { GroupMemberLimit, type PickerButtonState } from '../../session/utils/GroupMemberLimit';
 import { GroupMemberLimitCopy } from '../../session/utils/GroupMemberLimitCopy';
 import { GroupMemberCapacity } from '../group/GroupMemberCapacity';
@@ -124,7 +130,7 @@ function ContactsToInvite({
 }
 
 function InviteButtonContent({ state }: { state: PickerButtonState | null }) {
-  if (state?.kind === 'upgrade') {
+  if (state?.kind === 'upgrade' || state?.kind === 'upgradeGroup' || state?.kind === 'proLoading') {
     return <TextWithProBadge before={tr('upgradeTo')} badgeDataTestId="group-limit-pro-badge" />;
   }
   if (state?.kind === 'overLimit') {
@@ -150,15 +156,21 @@ const InviteContactsDialogInner = (props: Props) => {
   // Undefined for a community, which has no member limit.
   const memberLimit = useGroupMemberLimit(conversationId);
   const canRaiseLimit = useCanRaiseGroupMemberLimit(conversationId, memberLimit);
+  const canUpgradeGroup = useCanUpgradeGroupWithOurPro(conversationId, memberLimit);
+  const proLoading = useOurProIsLoading();
   const showSessionCTA = useShowSessionCTACbWithVariant();
-  // Selecting past the limit is allowed, so that the button can say by how much, or offer Pro when
-  // it would raise the limit. Every contact listed here is not a member yet.
+  const showUpgradeGroupConfirm = useShowUpgradeGroupConfirmCb();
+  // Selecting past the limit is allowed, so that the button can say by how much, or offer Pro, or an
+  // upgrade of the group, when that would make the selection fit. Every contact listed here is not a
+  // member yet.
   const buttonState = memberLimit
-    ? GroupMemberLimit.inviteButtonState({
+    ? GroupMemberLimit.inviteButtonStateWithUpgrade({
         selectedCount: selectedContacts.length,
         count: memberLimit.count,
         limit: memberLimit.limit,
         canRaise: canRaiseLimit,
+        canUpgrade: canUpgradeGroup,
+        proLoading,
       })
     : null;
 
@@ -185,6 +197,10 @@ const InviteContactsDialogInner = (props: Props) => {
       // The button is disabled, but Enter still gets here.
       return;
     }
+    if (buttonState?.kind === 'proLoading') {
+      ToastUtils.pushCheckingProStatus();
+      return;
+    }
     if (isPublic) {
       void submitForOpenGroup(conversationId, clone(selectedContacts));
       empty();
@@ -196,19 +212,27 @@ const InviteContactsDialogInner = (props: Props) => {
       throw new Error('Only communities and 03-groups are allowed here');
     }
     const forcedAsPubkeys = selectedContacts as Array<PubkeyType>;
-    const action = groupInfoActions.currentDeviceGroupMembersChange({
-      addMembersWithoutHistory: shareHistory ? [] : forcedAsPubkeys,
-      addMembersWithHistory: shareHistory ? forcedAsPubkeys : [],
-      removeMembers: [],
-      groupPk: conversationId,
-      alsoRemoveMessages: false,
-    });
-    dispatch(action as any);
-    empty();
-    // We want to show the dialog where "invite sending" is visible (i.e. the current group members) instead of this one
-    // once we hit "invite"
-    closeDialog();
-    dispatch(updateGroupMembersModal({ conversationId }));
+    const inviteSelection = () => {
+      const action = groupInfoActions.currentDeviceGroupMembersChange({
+        addMembersWithoutHistory: shareHistory ? [] : forcedAsPubkeys,
+        addMembersWithHistory: shareHistory ? forcedAsPubkeys : [],
+        removeMembers: [],
+        groupPk: conversationId,
+        alsoRemoveMessages: false,
+      });
+      dispatch(action as any);
+      empty();
+      // We want to show the dialog where "invite sending" is visible (i.e. the current group members) instead of this one
+      // once we hit "invite"
+      closeDialog();
+      dispatch(updateGroupMembersModal({ conversationId }));
+    };
+    if (buttonState?.kind === 'upgradeGroup') {
+      // The selection only fits once the group is upgraded, so the invite waits for the upgrade.
+      showUpgradeGroupConfirm(conversationId, inviteSelection);
+      return;
+    }
+    inviteSelection();
   };
 
   useKey((event: KeyboardEvent) => {

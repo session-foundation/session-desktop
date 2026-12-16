@@ -623,4 +623,183 @@ describe('GroupMemberLimit', () => {
       ).to.equal(false);
     });
   });
+
+  describe('canUpgradeWithOurPro', () => {
+    const admin = {
+      weAreAdmin: true,
+      proEnabled: true,
+      groupIsPro: false,
+      weHaveProAccess: true,
+      weHaveActivePlan: true,
+    };
+
+    it('is true for an admin with a usable proof, or an active plan whose proof is loading', () => {
+      expect(GroupMemberLimit.canUpgradeWithOurPro(admin)).to.equal(true);
+      expect(GroupMemberLimit.canUpgradeWithOurPro({ ...admin, weHaveProAccess: false })).to.equal(
+        true
+      );
+    });
+
+    it('is false without an active plan, for a non-admin, while Pro is off or once Pro', () => {
+      expect(
+        GroupMemberLimit.canUpgradeWithOurPro({
+          ...admin,
+          weHaveProAccess: false,
+          weHaveActivePlan: false,
+        })
+      ).to.equal(false);
+      expect(GroupMemberLimit.canUpgradeWithOurPro({ ...admin, weAreAdmin: false })).to.equal(
+        false
+      );
+      expect(GroupMemberLimit.canUpgradeWithOurPro({ ...admin, proEnabled: false })).to.equal(
+        false
+      );
+      expect(GroupMemberLimit.canUpgradeWithOurPro({ ...admin, groupIsPro: true })).to.equal(false);
+    });
+  });
+
+  describe('upgradeGroupAction', () => {
+    const adminWithPro = {
+      weAreAdmin: true,
+      proEnabled: true,
+      groupIsPro: false,
+      weHaveProAccess: true,
+      weHaveActivePlan: true,
+      count: 10,
+      limit: GROUP_MEMBER_LIMIT_STANDARD,
+    };
+    const adminWithoutPro = { ...adminWithPro, weHaveProAccess: false, weHaveActivePlan: false };
+    const nonAdmin = { ...adminWithoutPro, weAreAdmin: false };
+
+    it('lets an admin with Pro upgrade the group, however full it is', () => {
+      expect(GroupMemberLimit.upgradeGroupAction(adminWithPro)).to.equal('upgrade');
+      expect(GroupMemberLimit.upgradeGroupAction({ ...adminWithPro, count: 50 })).to.equal(
+        'upgrade'
+      );
+    });
+
+    it('sells Pro to an admin without an active plan, however full the group is', () => {
+      expect(GroupMemberLimit.upgradeGroupAction(adminWithoutPro)).to.equal('adminCta');
+      expect(GroupMemberLimit.upgradeGroupAction({ ...adminWithoutPro, count: 50 })).to.equal(
+        'adminCta'
+      );
+    });
+
+    it('says our Pro is loading to an admin whose active plan has no usable proof yet', () => {
+      expect(
+        GroupMemberLimit.upgradeGroupAction({ ...adminWithPro, weHaveProAccess: false })
+      ).to.equal('proLoading');
+    });
+
+    it('tells a non-admin to ask an admin once the group is more than 80% full', () => {
+      expect(GroupMemberLimit.upgradeGroupAction({ ...nonAdmin, count: 40 })).to.equal(null);
+      expect(GroupMemberLimit.upgradeGroupAction({ ...nonAdmin, count: 41 })).to.equal(
+        'askAnAdmin'
+      );
+      expect(GroupMemberLimit.upgradeGroupAction({ ...nonAdmin, count: 50 })).to.equal(
+        'askAnAdmin'
+      );
+      expect(
+        GroupMemberLimit.upgradeGroupAction({
+          ...nonAdmin,
+          weHaveProAccess: true,
+          weHaveActivePlan: true,
+          count: 127,
+        })
+      ).to.equal('askAnAdmin');
+    });
+
+    it('is hidden while Pro is off and once the group is Pro', () => {
+      for (const who of [adminWithPro, adminWithoutPro, { ...nonAdmin, count: 50 }]) {
+        expect(GroupMemberLimit.upgradeGroupAction({ ...who, proEnabled: false })).to.equal(null);
+        expect(GroupMemberLimit.upgradeGroupAction({ ...who, groupIsPro: true })).to.equal(null);
+      }
+    });
+  });
+
+  describe('inviteButtonStateWithUpgrade', () => {
+    const base = {
+      count: 45,
+      limit: GROUP_MEMBER_LIMIT_STANDARD,
+      canRaise: false,
+      proLoading: false,
+    };
+
+    it('offers to upgrade the group past its limit when our Pro would make the selection fit', () => {
+      expect(
+        GroupMemberLimit.inviteButtonStateWithUpgrade({
+          ...base,
+          selectedCount: 10,
+          canUpgrade: true,
+        })
+      ).to.deep.equal({ kind: 'upgradeGroup' });
+      expect(
+        GroupMemberLimit.inviteButtonStateWithUpgrade({
+          ...base,
+          selectedCount: GROUP_MEMBER_LIMIT_PRO - 45,
+          canUpgrade: true,
+        })
+      ).to.deep.equal({ kind: 'upgradeGroup' });
+    });
+
+    it('says our Pro is loading instead of upgrading while our proof is not usable yet', () => {
+      expect(
+        GroupMemberLimit.inviteButtonStateWithUpgrade({
+          ...base,
+          selectedCount: 10,
+          canUpgrade: true,
+          proLoading: true,
+        })
+      ).to.deep.equal({ kind: 'proLoading' });
+      expect(
+        GroupMemberLimit.inviteButtonStateWithUpgrade({
+          ...base,
+          selectedCount: 5,
+          canUpgrade: true,
+          proLoading: true,
+        })
+      ).to.deep.equal({ kind: 'submit' });
+    });
+
+    it('still invites directly within the limit', () => {
+      expect(
+        GroupMemberLimit.inviteButtonStateWithUpgrade({
+          ...base,
+          selectedCount: 5,
+          canUpgrade: true,
+        })
+      ).to.deep.equal({ kind: 'submit' });
+    });
+
+    it('states the overflow when even the Pro limit is not enough', () => {
+      expect(
+        GroupMemberLimit.inviteButtonStateWithUpgrade({
+          ...base,
+          selectedCount: GROUP_MEMBER_LIMIT_PRO - 44,
+          canUpgrade: true,
+        })
+      ).to.deep.equal({
+        kind: 'overLimit',
+        over: GROUP_MEMBER_LIMIT_PRO + 1 - GROUP_MEMBER_LIMIT_STANDARD,
+      });
+    });
+
+    it('behaves as before for an admin who cannot upgrade', () => {
+      expect(
+        GroupMemberLimit.inviteButtonStateWithUpgrade({
+          ...base,
+          selectedCount: 10,
+          canUpgrade: false,
+        })
+      ).to.deep.equal({ kind: 'overLimit', over: 5 });
+      expect(
+        GroupMemberLimit.inviteButtonStateWithUpgrade({
+          ...base,
+          canRaise: true,
+          selectedCount: 10,
+          canUpgrade: false,
+        })
+      ).to.deep.equal({ kind: 'upgrade' });
+    });
+  });
 });

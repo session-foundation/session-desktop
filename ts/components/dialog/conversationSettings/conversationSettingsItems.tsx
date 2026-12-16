@@ -7,14 +7,24 @@ import {
   useNotificationSetting,
   useWeAreAdmin,
 } from '../../../hooks/useParamSelector';
-import { useGroupMemberLimit } from '../../../hooks/useGroupMemberLimit';
+import { useGroupMemberLimit, useOurProofIsStored } from '../../../hooks/useGroupMemberLimit';
 import { GroupMemberLimit, type CapacityLevel } from '../../../session/utils/GroupMemberLimit';
 import { GroupMemberLimitCopy } from '../../../session/utils/GroupMemberLimitCopy';
+import { getIsProAvailableMemo } from '../../../hooks/useIsProAvailable';
+import { useCurrentUserHasPro, useCurrentUserHasProAccess } from '../../../hooks/useHasPro';
+import { NetworkTime } from '../../../util/NetworkTime';
+import { useShowSessionCTACbWithVariant } from '../SessionCTA';
+import { CTAVariant } from '../cta/types';
+import { PubKey } from '../../../session/types';
+import { useShowUpgradeGroupConfirmCb } from '../../menuAndSettingsHooks/useShowUpgradeGroupConfirm';
+import { useShowRemoveProConfirmCb } from '../../menuAndSettingsHooks/useShowRemoveProConfirm';
+import { ToastUtils } from '../../../session/utils';
 import { showUpdateGroupMembersByConvoId } from '../../../interactions/conversationInteractions';
 import type { ConversationNotificationSettingType } from '../../../models/conversationAttributes';
 import { PanelIconButton } from '../../buttons';
 import {
   PanelIconLucideIcon,
+  PanelIconProBadge,
   PanelIconSessionLegacyIcon,
 } from '../../buttons/panel/PanelIconButton';
 import { LUCIDE_ICONS_UNICODE } from '../../icon/lucide';
@@ -277,6 +287,108 @@ export function UpdateGroupMembersButton({
       subTextColorOverride={
         capacityTextColor[GroupMemberLimit.capacityLevel(memberLimit.count, memberLimit.limit)]
       }
+    />
+  );
+}
+
+/**
+ * Shows in a group that isn't Pro: first in "Admin Settings" for an admin, and under the members
+ * row for a member who isn't one. For an admin with Pro, it upgrades the group after a confirmation;
+ * with an active plan whose proof is still loading, it says so in a toast; without an active plan,
+ * it opens the larger-groups Pro CTA. Once the group is nearly full, a member who isn't an admin
+ * gets a CTA saying to ask an admin. Hidden while Pro is off.
+ */
+export function UpgradeGroupButton({ conversationId, asAdmin }: WithConvoId & WithAsAdmin) {
+  const isGroupV2 = useIsGroupV2(conversationId);
+  const commonNoShow = useGroupCommonNoShow(conversationId);
+  const weAreAdmin = useWeAreAdmin(conversationId);
+  const memberLimit = useGroupMemberLimit(isGroupV2 ? conversationId : undefined);
+  const proEnabled = getIsProAvailableMemo();
+  const weHaveProAccess = useCurrentUserHasProAccess();
+  // DISPLAY rather than ACCESS: the upsell is about whether the plan reads active.
+  const weHaveActivePlan = useCurrentUserHasPro();
+  const showSessionCTA = useShowSessionCTACbWithVariant();
+  const showUpgradeGroupConfirm = useShowUpgradeGroupConfirmCb();
+
+  if (!isGroupV2 || commonNoShow || !memberLimit || weAreAdmin !== asAdmin) {
+    return null;
+  }
+  const action = GroupMemberLimit.upgradeGroupAction({
+    weAreAdmin,
+    proEnabled,
+    groupIsPro: GroupMemberLimit.isGroupProAt(memberLimit, NetworkTime.now()),
+    weHaveProAccess,
+    weHaveActivePlan,
+    count: memberLimit.count,
+    limit: memberLimit.limit,
+  });
+  if (!action || !PubKey.is03Pubkey(conversationId)) {
+    return null;
+  }
+
+  return (
+    <PanelIconButton
+      iconElement={<PanelIconProBadge dataTestId="group-limit-pro-badge" />}
+      text={{ rawText: GroupMemberLimitCopy.proGroupUpgrade }}
+      color="var(--primary-color)"
+      onClick={() => {
+        if (action === 'proLoading') {
+          ToastUtils.pushCheckingProStatus();
+          return;
+        }
+        if (action === 'askAnAdmin') {
+          showSessionCTA(CTAVariant.PRO_GROUP_NON_ADMIN);
+          return;
+        }
+        if (action === 'adminCta') {
+          // The CTA shows its renew variant when our Pro has lapsed.
+          showSessionCTA(CTAVariant.PRO_GROUP_ADMIN);
+          return;
+        }
+        showUpgradeGroupConfirm(conversationId);
+      }}
+      // A member who isn't an admin can only ask for the upgrade, which UI tests tell apart by id.
+      dataTestId={asAdmin ? 'upgrade-group-menu-option' : 'request-group-upgrade-menu-option'}
+    />
+  );
+}
+
+/**
+ * In "Admin Settings" of a Pro group that holds our own proof: removes it, after a confirmation.
+ * The group stays Pro if another admin's proof is stored.
+ */
+export function RemoveProButton({ conversationId }: WithConvoId) {
+  const isGroupV2 = useIsGroupV2(conversationId);
+  const commonNoShow = useGroupCommonNoShow(conversationId);
+  const weAreAdmin = useWeAreAdmin(conversationId);
+  const memberLimit = useGroupMemberLimit(isGroupV2 ? conversationId : undefined);
+  const groupIsPro = GroupMemberLimit.isGroupProAt(memberLimit, NetworkTime.now());
+  const ourProofIsStored = useOurProofIsStored(
+    isGroupV2 && weAreAdmin && groupIsPro ? conversationId : undefined,
+    memberLimit
+  );
+  const showRemoveProConfirm = useShowRemoveProConfirmCb();
+
+  if (
+    !isGroupV2 ||
+    commonNoShow ||
+    !weAreAdmin ||
+    !groupIsPro ||
+    !ourProofIsStored ||
+    !PubKey.is03Pubkey(conversationId)
+  ) {
+    return null;
+  }
+
+  return (
+    <PanelIconButton
+      iconElement={<PanelIconLucideIcon unicode={LUCIDE_ICONS_UNICODE.CIRCLE_X} />}
+      text={{ rawText: GroupMemberLimitCopy.proGroupRemove }}
+      color="var(--danger-color)"
+      onClick={() => {
+        showRemoveProConfirm(conversationId);
+      }}
+      dataTestId="remove-group-pro-menu-option"
     />
   );
 }
