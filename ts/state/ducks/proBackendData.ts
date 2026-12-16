@@ -978,6 +978,32 @@ export function requestReplacementForListedProof(revocationTagB64: string): bool
 }
 
 /**
+ * Requests a proof now, for a user who was refused a Pro feature while the plan reads active. Returns
+ * whether a request was sent.
+ *
+ * The renewal loop does not always ask for a proof in this state, because libsession's renewal target
+ * asks for nothing when no proof is held and the access expiry has passed. That includes a device holding
+ * no proof during the grace period. A request is not sent within the covered spacing of the last proof request, which may
+ * be the one about to deliver the proof, or during a `rate_limited` backoff. A request held back this way
+ * is not rescheduled, because the user's next refused attempt asks again.
+ */
+export function requestProProofNow(): boolean {
+  if (!getFeatureFlag('proAvailable')) {
+    return false;
+  }
+  const now = NetworkTime.now();
+  if (now < nextProofRequestAllowedAtMs()) {
+    return false;
+  }
+  lastProofRequestAt = now;
+  window?.log?.info(
+    '[proProof] a Pro feature was refused while the plan reads active; requesting a proof'
+  );
+  void requestAndApplyProof();
+  return true;
+}
+
+/**
  * Sends a replacement request now if the spacing and backoff allow it, or arms a wake for when they do.
  * Returns whether a request was sent. `failures` counts the transient failures of this chain so far.
  */

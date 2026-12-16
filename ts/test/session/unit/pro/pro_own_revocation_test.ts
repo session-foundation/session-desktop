@@ -346,6 +346,20 @@ describe('rate_limited proof requests', () => {
     now += 120 * DURATION.SECONDS;
     expect(ProBackendData.requestReplacementForListedProof(`${ourTag}-rate-limited`)).to.eq(false);
   });
+
+  it('holds back a proof request for a refused Pro feature during the backoff', async () => {
+    await reconcile();
+    for (const waitS of [60, 60]) {
+      now += waitS * DURATION.SECONDS;
+      // eslint-disable-next-line no-await-in-loop
+      await reconcile();
+    }
+    // Past the 60 s request spacing, but inside the 300 s backoff.
+    now += 120 * DURATION.SECONDS;
+    expect(ProBackendData.requestProProofNow()).to.eq(false);
+    now += 180 * DURATION.SECONDS;
+    expect(ProBackendData.requestProProofNow()).to.eq(true);
+  });
 });
 
 describe('retrying the replacement of our listed proof', () => {
@@ -471,5 +485,78 @@ describe('retrying the replacement of our listed proof', () => {
     expect(ProBackendData.requestReplacementForListedProof(tag)).to.eq(false);
     await advance(60 * DURATION.SECONDS);
     expect(generateProProof.callCount).to.eq(2);
+  });
+});
+
+describe('requesting a proof for a refused Pro feature', () => {
+  let generateProProof: Sinon.SinonStub;
+  let setProConfig: Sinon.SinonStub;
+
+  async function settle() {
+    for (let i = 0; i < 20; i++) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise(resolve => {
+        setImmediate(resolve);
+      });
+    }
+  }
+
+  beforeEach(() => {
+    stubCommon();
+    Sinon.stub(UserUtils, 'getProMasterKeyHex').resolves('ab'.repeat(64));
+    Sinon.stub(UserUtils, 'deriveCurrentProRotatingKey').resolves({
+      rotatingSeedHex: '00',
+      rotatingPrivKeyHex: 'ef'.repeat(64),
+    } as any);
+    generateProProof = Sinon.stub(ProBackendAPI, 'generateProProof');
+    generateProProof.resolves({
+      status: 'ok',
+      errorCode: null,
+      error: null,
+      proof: { revocationTagB64: replacementTag, expiryMs: now + 20 * DURATION.DAYS },
+      accountExpiryMs: null,
+      accountAutoRenewing: true,
+      accountGracePeriodMs: 0,
+    });
+    // The renewal target asks for nothing, as it does for a device holding no usable proof once the
+    // access expiry has passed.
+    Sinon.stub(UserConfigWrapperActions, 'getProRenewalTarget').resolves(null);
+    setProConfig = Sinon.stub(UserConfigWrapperActions, 'setProConfig').resolves();
+    Sinon.stub(UserConfigWrapperActions, 'setProAccessExpiry').resolves();
+    Sinon.stub(UserConfigWrapperActions, 'setProAutoRenewing').resolves();
+    Sinon.stub(UserConfigWrapperActions, 'setProGracePeriod').resolves();
+    Sinon.stub(ProRevocationCache, 'isB64HashListed').returns(false);
+    holdProof({ revocationTagB64: ourTag, expiryMs: now - DURATION.DAYS });
+  });
+
+  afterEach(() => {
+    Sinon.restore();
+  });
+
+  it('requests and stores a proof when the renewal target asks for none', async () => {
+    expect(ProBackendData.requestProProofNow()).to.eq(true);
+    await settle();
+
+    expect(generateProProof.callCount).to.eq(1);
+    expect(setProConfig.callCount).to.eq(1);
+  });
+
+  it('sends at most one request a minute', async () => {
+    expect(ProBackendData.requestProProofNow()).to.eq(true);
+    await settle();
+    now += 59 * DURATION.SECONDS;
+    expect(ProBackendData.requestProProofNow()).to.eq(false);
+    now += DURATION.SECONDS;
+    expect(ProBackendData.requestProProofNow()).to.eq(true);
+    await settle();
+
+    expect(generateProProof.callCount).to.eq(2);
+  });
+
+  it('sends nothing when Pro is off', () => {
+    TestUtils.stubWindow('sessionBooleanFeatureFlags', { proAvailable: false, debug: {} } as any);
+
+    expect(ProBackendData.requestProProofNow()).to.eq(false);
+    expect(generateProProof.callCount).to.eq(0);
   });
 });
