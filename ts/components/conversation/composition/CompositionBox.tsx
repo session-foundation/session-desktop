@@ -62,6 +62,7 @@ import type { ProcessedLinkPreviewThumbnailType } from '../../../webworker/worke
 import { CTAVariant } from '../../dialog/cta/types';
 import { selectWeAreProUser } from '../../../hooks/useHasPro';
 import { currentUserProofIsValid } from '../../../session/utils/ProAccess';
+import { explainProFeatureRefusal, messageTooLongResponse } from '../../dialog/cta/proFeatureGates';
 import { closeContextMenus } from '../../../util/contextMenu';
 import type { MessageAttributes } from '../../../models/messageType';
 import { updateOutgoingLightBoxOptions } from '../../../state/ducks/modalDialog';
@@ -663,9 +664,7 @@ class CompositionBoxInner extends Component<Props, State> {
     this.linkPreviewAbortController?.abort();
 
     // The limit is ACCESS — read live, at the moment of sending, because that is when it has to be
-    // true. `hasPro` below is DISPLAY, and is only used to pick which explanation the user gets: a
-    // plan that reads active but holds no usable proof should be told the message is too long, not
-    // invited to buy what it already has.
+    // true. `hasPro` below is DISPLAY, and is only used to pick which explanation the user gets.
     const weCanSendProLength = currentUserProofIsValid();
 
     const charLimit = weCanSendProLength
@@ -679,8 +678,18 @@ class CompositionBoxInner extends Component<Props, State> {
     if (codepointCount > charLimit) {
       const dispatch = window.inboxStore?.dispatch;
       if (dispatch) {
-        if (getFeatureFlag('proAvailable') && !hasPro) {
-          showSessionCTA(CTAVariant.PRO_MESSAGE_CHARACTER_LIMIT, dispatch);
+        const response = messageTooLongResponse({
+          proAvailable: getFeatureFlag('proAvailable'),
+          hasProAccess: weCanSendProLength,
+          planReadsActive: hasPro,
+        });
+        if (response !== 'tooLongDialog') {
+          // This returns before the composer is cleared, so the draft is kept for the user to send once
+          // the proof arrives.
+          explainProFeatureRefusal({
+            planReadsActive: hasPro,
+            showUpsell: () => showSessionCTA(CTAVariant.PRO_MESSAGE_CHARACTER_LIMIT, dispatch),
+          });
         } else {
           showLocalizedPopupDialog(
             {

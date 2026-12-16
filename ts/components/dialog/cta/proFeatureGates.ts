@@ -42,3 +42,25 @@ export function explainProFeatureRefusal({
   ToastUtils.pushCheckingProStatus();
   requestProProofNow();
 }
+
+/**
+ * Returns how to respond to a message that is longer than we may send.
+ *
+ * The answer is `tooLongDialog`, which asks the user to shorten the message, when Pro is off or when a
+ * user with an active plan and a usable proof is over the Pro limit. Otherwise {@link proFeatureRefusal}
+ * chooses, so a user whose plan does not read active is offered Pro.
+ */
+export function messageTooLongResponse({
+  proAvailable,
+  hasProAccess,
+  planReadsActive,
+}: {
+  proAvailable: boolean;
+  hasProAccess: boolean;
+  planReadsActive: boolean;
+}): 'tooLongDialog' | ProFeatureRefusal {
+  if (!proAvailable || (hasProAccess && planReadsActive)) {
+    return 'tooLongDialog';
+  }
+  return proFeatureRefusal(planReadsActive);
+}
