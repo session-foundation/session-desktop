@@ -270,6 +270,7 @@ declare module 'react' {
     | 'create-group-pro-badge'
     | 'create-pro-group-description'
     | 'create-pro-group-hint'
+    | 'group-settings-pro-badge'
     | 'loading-spinner'
     | 'session-toast'
     | 'loading-animation'

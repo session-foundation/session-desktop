@@ -26,7 +26,7 @@ type ProBadgeContext =
       args: WithUserHasPro & WithIsMe & WithIsGroupV2;
     }
   | { context: 'character-count'; args: Record<string, never> }
-  | { context: 'conversation-header-title'; args: WithUserHasPro & WithIsMe } // the title in the conversation header (i.e. title of the main screen of the app)
+  | { context: 'conversation-header-title'; args: WithUserHasPro & WithIsMe & WithIsGroupV2 } // the title in the conversation header (i.e. title of the main screen of the app)
   | { context: 'message-info-sent-with-pro'; args: WithMessageSentWithProFeat }
   | {
       context: 'contact-name';
@@ -181,6 +181,13 @@ function useProBadgeOnClickCbWhenProAvailable(
     // in the conversation header or the list item, we want to show the badge
     // only if the user has pro and is not us
     if (args.userHasPro && !args.isMe) {
+      // As in the group's settings, a group's badge explains what a Pro group is.
+      if (args.isGroupV2) {
+        return {
+          show: true,
+          cb: () => handleShowProInfoModal(CTAVariant.PRO_GROUP_ACTIVATED),
+        };
+      }
       return showNoCb;
     }
     return doNotShow;

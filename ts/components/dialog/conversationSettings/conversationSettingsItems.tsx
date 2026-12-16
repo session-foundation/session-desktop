@@ -7,6 +7,9 @@ import {
   useNotificationSetting,
   useWeAreAdmin,
 } from '../../../hooks/useParamSelector';
+import { useGroupMemberLimit } from '../../../hooks/useGroupMemberLimit';
+import { GroupMemberLimit, type CapacityLevel } from '../../../session/utils/GroupMemberLimit';
+import { GroupMemberLimitCopy } from '../../../session/utils/GroupMemberLimitCopy';
 import { showUpdateGroupMembersByConvoId } from '../../../interactions/conversationInteractions';
 import type { ConversationNotificationSettingType } from '../../../models/conversationAttributes';
 import { PanelIconButton } from '../../buttons';
@@ -42,6 +45,15 @@ import { useShowConversationSettingsFor } from '../../menuAndSettingsHooks/useSh
 import { useShowNoteToSelfCb } from '../../menuAndSettingsHooks/useShowNoteToSelf';
 import { useTogglePinConversationHandler } from '../../menuAndSettingsHooks/UseTogglePinConversationHandler';
 import { PLURAL_COUNT_OTHER } from '../../../localization/localeTools';
+
+/**
+ * The colour of a group's member count in its settings, matching the members dialog's progress bar.
+ */
+const capacityTextColor: Record<CapacityLevel, string | undefined> = {
+  normal: undefined,
+  nearlyFull: 'var(--warning-color)',
+  full: 'var(--danger-color)',
+};
 
 type WithAsAdmin = { asAdmin: boolean };
 
@@ -226,6 +238,9 @@ export function UpdateGroupMembersButton({
   const showUpdateGroupMembersButton = isGroup && !commonNoShow;
 
   const weAreAdmin = useWeAreAdmin(conversationId);
+  const memberLimit = useGroupMemberLimit(
+    showUpdateGroupMembersButton ? conversationId : undefined
+  );
 
   if (!showUpdateGroupMembersButton) {
     return null;
@@ -237,14 +252,31 @@ export function UpdateGroupMembersButton({
   if (!weAreAdmin && asAdmin) {
     return null;
   }
+  const commonProps = {
+    iconElement: <PanelIconLucideIcon unicode={LUCIDE_ICONS_UNICODE.USER_ROUND} />,
+    text: { token: asAdmin ? 'manageMembers' : 'groupMembers' } as const,
+    onClick: () => {
+      void showUpdateGroupMembersByConvoId(conversationId);
+    },
+    dataTestId: asAdmin
+      ? ('manage-members-menu-option' as const)
+      : ('group-members-menu-option' as const),
+  };
+  if (!memberLimit) {
+    return <PanelIconButton {...commonProps} />;
+  }
   return (
     <PanelIconButton
-      iconElement={<PanelIconLucideIcon unicode={LUCIDE_ICONS_UNICODE.USER_ROUND} />}
-      text={{ token: asAdmin ? 'manageMembers' : 'groupMembers' }}
-      onClick={() => {
-        void showUpdateGroupMembersByConvoId(conversationId);
+      {...commonProps}
+      subText={{
+        rawText: GroupMemberLimitCopy.groupMemberCount(memberLimit.count, memberLimit.limit),
       }}
-      dataTestId={asAdmin ? 'manage-members-menu-option' : 'group-members-menu-option'}
+      subTextDataTestId="group-member-count"
+      // Orange once nearly full and red once full, like the members dialog's bar. A group left over
+      // its limit when its Pro lapsed is red too.
+      subTextColorOverride={
+        capacityTextColor[GroupMemberLimit.capacityLevel(memberLimit.count, memberLimit.limit)]
+      }
     />
   );
 }

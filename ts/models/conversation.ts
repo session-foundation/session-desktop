@@ -111,6 +111,7 @@ import {
   selectLibGroupAdminsOutsideRedux,
   selectLibGroupMembersOutsideRedux,
   selectLibGroupNameOutsideRedux,
+  selectGroupMemberLimitOutsideRedux,
 } from '../state/selectors/groups';
 import {
   getCanWriteOutsideRedux,
@@ -136,6 +137,7 @@ import { StoreGroupRequestFactory } from '../session/apis/snode_api/factories/St
 import { OpenGroupRequestCommonType } from '../data/types';
 import { ConversationTypeEnum, CONVERSATION_PRIORITIES } from './types';
 import { NetworkTime } from '../util/NetworkTime';
+import { GroupMemberLimit } from '../session/utils/GroupMemberLimit';
 import { MessageQueue } from '../session/sending';
 import type { WithMessageHashOrNull } from '../session/types/with';
 import { Model } from './models';
@@ -768,7 +770,7 @@ export class ConversationModel extends Model<ConversationAttributes> {
    * Returns true if this user has a valid current pro proof.
    * Running this on
    * - an opengroup always returns false
-   * - a closed group always returns false (might change in the future)
+   * - a group returns true while it is a Pro group
    * - a private chat returns true if the user has a valid, unexpired and unrevoked pro proof
    */
   public hasValidCurrentProProof(): boolean {
@@ -778,14 +780,7 @@ export class ConversationModel extends Model<ConversationAttributes> {
       return false;
     }
     if (this.isClosedGroupV2()) {
-      if (!getFeatureFlag('proGroupsAvailable')) {
-        return false;
-      }
-      const admins = this.getGroupAdmins();
-      return admins.some(m => {
-        // the is05Pubkey is only here to make sure we never have a infinite recursion
-        return PubKey.is05Pubkey(m) && ConvoHub.use().get(m)?.hasValidCurrentProProof();
-      });
+      return this.isProGroupNow();
     }
 
     if (this.isMe()) {
@@ -809,6 +804,17 @@ export class ConversationModel extends Model<ConversationAttributes> {
     return NetworkTime.nowTs().isBeforeMs({ ms: proDetails.proExpiryTsMs });
   }
 
+  /**
+   * A group is Pro while one of its admins has a valid proof stored in it, as libsession reports.
+   * The stored status already says no group is Pro while Pro is off.
+   */
+  private isProGroupNow(): boolean {
+    return GroupMemberLimit.isGroupProAt(
+      selectGroupMemberLimitOutsideRedux(this.id),
+      NetworkTime.now()
+    );
+  }
+
   private showProBadgeFor(): boolean {
     if (this.isOpenGroupV2()) {
       // Note: communities are considered pro users (they can have animated avatars)
@@ -817,14 +823,7 @@ export class ConversationModel extends Model<ConversationAttributes> {
     }
 
     if (this.isClosedGroupV2()) {
-      if (!getFeatureFlag('proGroupsAvailable')) {
-        return false;
-      }
-      const admins = this.getGroupAdmins();
-      return admins.some(m => {
-        // the is05Pubkey is only here to make sure we never have a infinite recursion
-        return PubKey.is05Pubkey(m) && ConvoHub.use().get(m)?.hasValidCurrentProProof();
-      });
+      return this.isProGroupNow();
     }
 
     const proFeaturesStr = this.get('bitsetProFeatures');
