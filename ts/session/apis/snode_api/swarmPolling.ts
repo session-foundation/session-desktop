@@ -37,6 +37,7 @@ import { retrieveItemWithNamespace, SnodeAPIRetrieve } from './retrieveRequest';
 import { ConfigRecovery } from './configRecovery';
 import { ConfigRecoveryForceRekey } from './configRecoveryForceRekey';
 import { ConfigTtlExtensionThrottle } from './configTtlExtensionThrottle';
+import { GroupAdminProProof } from '../../group/groupAdminProProof';
 import { SnodePool } from './snodePool';
 import { SwarmPollingGroupConfig } from './swarm_polling_config/SwarmPollingGroupConfig';
 import { SwarmPollingUserConfig } from './swarm_polling_config/SwarmPollingUserConfig';
@@ -660,6 +661,8 @@ export class SwarmPolling {
       // starts no cooldown, so the next poll sends it again.
       if (PubKey.is03Pubkey(pubkey) && pollExtendsConfigTtls) {
         void ConfigRecoveryForceRekey.backfillKeysThenRekeyIfNeeded(pubkey);
+        // Catches up a renewal of our proof that this group missed, at the same hourly cadence.
+        void GroupAdminProProof.refreshOurProof(pubkey);
       }
     }
 

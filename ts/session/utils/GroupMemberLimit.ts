@@ -291,6 +291,27 @@ function isGroupProAt(
   return !!status?.pro && status.proUntilMs !== null && nowMs <= status.proUntilMs;
 }
 
+/**
+ * Whether to rewrite our proof in a group, when our proof is renewed or as a periodic catch-up. Only
+ * a group we have already upgraded gets it: storing it is what tells the members that we have Pro,
+ * so a group we never upgraded must not get it this way. Only a later expiry replaces the stored
+ * proof: the hourly catch-up sees the same proof every time, and a device that has not synced the
+ * renewal yet holds an older one.
+ */
+function shouldRefreshOurProof({
+  weAreAdmin,
+  storedExpiryMs,
+  ourExpiryMs,
+}: {
+  weAreAdmin: boolean;
+  storedExpiryMs: number | null;
+  ourExpiryMs: number | null;
+}): boolean {
+  return (
+    weAreAdmin && storedExpiryMs !== null && ourExpiryMs !== null && ourExpiryMs > storedExpiryMs
+  );
+}
+
 export const GroupMemberLimit = {
   withProAvailability,
   capacityLevel,
@@ -304,4 +325,5 @@ export const GroupMemberLimit = {
   ourProIsLoading,
   countNewlyCounting,
   isGroupProAt,
+  shouldRefreshOurProof,
 };

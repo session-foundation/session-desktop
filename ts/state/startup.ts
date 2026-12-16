@@ -34,6 +34,7 @@ import {
   refreshProStatusOnStartupIfNeeded,
 } from './ducks/proBackendData';
 import { setProUserConfigChangedHandler } from '../webworker/workers/browser/libsession/libsession_worker_userconfig_interface';
+import { GroupAdminProProof } from '../session/group/groupAdminProProof';
 import { initialProAccessState, refreshProAccess } from './ducks/proAccess';
 import { MessageQueue } from '../session/sending';
 import { AvatarMigrate } from '../session/utils/job_runners/jobs/AvatarMigrateJob';
@@ -184,6 +185,8 @@ export const doAppStartUp = async () => {
       // The proof is ACCESS, so the rendered mirror has to follow it immediately. No fetch: a new proof
       // is not news about the plan, and treating it as such would hit the backend on every renewal.
       refreshProAccess();
+      // Groups we upgraded hold a copy of our proof, which needs the renewal too.
+      void GroupAdminProProof.refreshOurProofInAllGroups();
     }
     if (accessValuesChanged) {
       // Dispatched unconditionally: the thunk applies the persisted status floor itself, which is the

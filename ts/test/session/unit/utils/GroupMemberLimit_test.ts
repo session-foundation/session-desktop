@@ -403,4 +403,60 @@ describe('GroupMemberLimit', () => {
       ).to.equal(null);
     });
   });
+
+  describe('shouldRefreshOurProof', () => {
+    it('replaces our stored proof with a renewed one in a group we administer', () => {
+      expect(
+        GroupMemberLimit.shouldRefreshOurProof({
+          weAreAdmin: true,
+          storedExpiryMs: 1_000,
+          ourExpiryMs: 2_000,
+        })
+      ).to.equal(true);
+    });
+
+    it('never adds our proof to a group we did not upgrade', () => {
+      expect(
+        GroupMemberLimit.shouldRefreshOurProof({
+          weAreAdmin: true,
+          storedExpiryMs: null,
+          ourExpiryMs: 2_000,
+        })
+      ).to.equal(false);
+    });
+
+    it('leaves the same proof, or a later one, alone', () => {
+      expect(
+        GroupMemberLimit.shouldRefreshOurProof({
+          weAreAdmin: true,
+          storedExpiryMs: 2_000,
+          ourExpiryMs: 2_000,
+        })
+      ).to.equal(false);
+      expect(
+        GroupMemberLimit.shouldRefreshOurProof({
+          weAreAdmin: true,
+          storedExpiryMs: 3_000,
+          ourExpiryMs: 2_000,
+        })
+      ).to.equal(false);
+    });
+
+    it('does nothing once we are no longer an admin, or have no proof', () => {
+      expect(
+        GroupMemberLimit.shouldRefreshOurProof({
+          weAreAdmin: false,
+          storedExpiryMs: 1_000,
+          ourExpiryMs: 2_000,
+        })
+      ).to.equal(false);
+      expect(
+        GroupMemberLimit.shouldRefreshOurProof({
+          weAreAdmin: true,
+          storedExpiryMs: 1_000,
+          ourExpiryMs: null,
+        })
+      ).to.equal(false);
+    });
+  });
 });
