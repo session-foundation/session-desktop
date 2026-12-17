@@ -21,6 +21,7 @@ export enum CTAVariant {
   // -- NOTE: -- Other CTAs --
   DONATE_GENERIC = 100,
   DONATE_APPEAL = 101,
+  INTERFOLD_ANNOUNCEMENT = 102,
 }
 
 const ctaVariants = Object.values(CTAVariant);

@@ -134,4 +134,6 @@ export const PASSWORD_LENGTH = {
 
 export enum APP_URL {
   DONATE = 'https://getsession.org/donate',
+  /** The page the Interfold announcement's Read More button opens. */
+  INTERFOLD_ANNOUNCEMENT = 'https://getsession.org/blog/session-is-joining-the-interfold-ecosystem',
 }

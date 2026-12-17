@@ -233,12 +233,36 @@ abstract class SessionProfileChanges {
     return { proDetailsChanged };
   }
 
+  /**
+   * Returns true if the incoming profile has the same `profileUpdatedAtSeconds` as the stored one
+   * while the stored profile has no avatar.
+   *
+   * A linked device can record a contact's new profile timestamp before it has the new picture, and
+   * push a contacts config that carries the new timestamp without the picture. When that config is
+   * applied first, the picture that arrives later with the same timestamp, in the contact's own
+   * message or in that device's next config push, is not newer and would be refused, so the avatar
+   * would never be downloaded. Taking the picture in this case gets it downloaded whichever of the two
+   * arrives first.
+   *
+   * If a client ever sends an old picture with the timestamp of the profile that removed it, this
+   * brings the removed picture back.
+   */
+  private isAvatarMissingFromSameProfile(newProfileUpdatedAtSeconds: number | null) {
+    return (
+      !isNil(newProfileUpdatedAtSeconds) &&
+      this.convo.isPrivate() &&
+      newProfileUpdatedAtSeconds === this.convo.getProfileUpdatedSeconds() &&
+      !this.convo.getAvatarPointer()
+    );
+  }
+
   protected applySetAvatarBeforeDownloadChanges(
     args: WithAvatarPointerProfileKey,
     newProfileUpdatedAtSeconds: number | null
   ): Pick<SetSessionProfileReturn, 'avatarNeedsDownload' | 'avatarChanged'> {
     if (
-      !this.shouldApplyChange(newProfileUpdatedAtSeconds, 'applySetAvatarBeforeDownloadChanges')
+      !this.shouldApplyChange(newProfileUpdatedAtSeconds, 'applySetAvatarBeforeDownloadChanges') &&
+      !this.isAvatarMissingFromSameProfile(newProfileUpdatedAtSeconds)
     ) {
       return { avatarNeedsDownload: false, avatarChanged: false };
     }
