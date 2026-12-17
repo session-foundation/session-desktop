@@ -1,4 +1,5 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { useInView } from 'react-intersection-observer';
 import styled from 'styled-components';
 
 import { MediaItemType } from '../../lightbox/LightboxGallery';
@@ -10,6 +11,14 @@ import { createButtonOnKeyDownForClickEventHandler } from '../../../util/keyboar
 type Props = {
   documents: Array<MediaItemType>;
   media: Array<MediaItemType>;
+  /** true when the conversation has older media than the ones in `media` */
+  hasMoreMedia: boolean;
+  /** true when the conversation has older documents than the ones in `documents` */
+  hasMoreDocuments: boolean;
+  /** called when the end of the media list is visible and `hasMoreMedia` is true */
+  onLoadMoreMedia: () => void;
+  /** called when the end of the documents list is visible and `hasMoreDocuments` is true */
+  onLoadMoreDocuments: () => void;
 };
 
 type TabType = 'media' | 'documents';
@@ -94,21 +103,62 @@ const Tab = ({
   );
 };
 
+const StyledLoadMoreSentinel = styled.div`
+  width: 100%;
+  height: 1px;
+  flex-shrink: 0;
+`;
+
+/**
+ * An empty element at the end of a list. It asks for the next page when it becomes visible, and
+ * again each time `onLoadMore` changes while it still is, so a page too short to push it out of
+ * view is followed by the next one.
+ */
+const LoadMoreSentinel = ({ onLoadMore }: { onLoadMore: () => void }) => {
+  const { ref, inView } = useInView();
+
+  useEffect(() => {
+    if (inView) {
+      onLoadMore();
+    }
+  }, [inView, onLoadMore]);
+
+  return <StyledLoadMoreSentinel ref={ref} data-testid="media-gallery-load-more" />;
+};
+
 const Sections = (props: Props & { selectedTab: TabType }) => {
   const { media, documents, selectedTab } = props;
 
-  const mediaItems = selectedTab === 'media' ? media : documents;
+  const isMedia = selectedTab === 'media';
+  const mediaItems = isMedia ? media : documents;
   const type = selectedTab;
+  const hasMore = isMedia ? props.hasMoreMedia : props.hasMoreDocuments;
+  const onLoadMore = isMedia ? props.onLoadMoreMedia : props.onLoadMoreDocuments;
+
+  // keyed by tab, so the sentinel of a tab never reports for the other one
+  const sentinel = hasMore ? <LoadMoreSentinel key={type} onLoadMore={onLoadMore} /> : null;
 
   if (!mediaItems || mediaItems.length === 0) {
     const label = type === 'media' ? tr('attachmentsMediaEmpty') : tr('attachmentsFilesEmpty');
 
-    return <EmptyState data-testid="EmptyState" label={label} />;
+    if (!sentinel) {
+      return <EmptyState data-testid="EmptyState" label={label} />;
+    }
+
+    // The newest messages can all be without a usable attachment (still downloading, or failed)
+    // while older ones have some, so the sentinel is rendered here too.
+    return (
+      <MediaGallerySection>
+        <EmptyState data-testid="EmptyState" label={label} />
+        {sentinel}
+      </MediaGallerySection>
+    );
   }
 
   return (
     <MediaGallerySection>
       <AttachmentSection key="mediaItems" type={type} mediaItems={mediaItems} />
+      {sentinel}
     </MediaGallerySection>
   );
 };
