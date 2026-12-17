@@ -3,9 +3,12 @@ import useUpdate from 'react-use/lib/useUpdate';
 import { type UserSettingsModalState } from '../../../../state/ducks/modalDialog';
 import {
   PanelButtonGroup,
+  PanelButtonText,
   PanelButtonTextWithSubText,
   PanelLabelWithDescription,
 } from '../../../buttons/panel/PanelButton';
+import { PanelToggleButton } from '../../../buttons/panel/PanelToggleButton';
+import { isSimpleTokenNoArgs, tr } from '../../../../localization/localeTools';
 import { ModalBasicHeader } from '../../../SessionWrapperModal';
 import { ModalBackButton } from '../../shared/ModalBackButton';
 import {
@@ -34,6 +37,15 @@ async function toggleStartInTray() {
   } catch (e) {
     window.log.warn('start in tray change error:', e);
   }
+}
+
+/**
+ * There is no string for this setting on Crowdin yet. Until there is one under this name, the label
+ * is in English, whatever the language in use.
+ */
+function getStartMinimizedLabel() {
+  const token = 'startMinimizedDesktop';
+  return isSimpleTokenNoArgs(token) ? tr(token) : 'Start Minimized';
 }
 
 function SendWithShiftEnter() {
@@ -144,6 +156,23 @@ export function PreferencesSettingsPage(modalState: UserSettingsModalState) {
             forceUpdate();
           }}
           active={isStartInTrayActive}
+        />
+        <PanelToggleButton
+          textElement={
+            <PanelButtonText
+              label={getStartMinimizedLabel()}
+              textDataTestId="start-minimized-settings-text"
+            />
+          }
+          // the tray icon is the way to get the window back, so this needs it
+          disabled={!isStartInTrayActive}
+          active={isStartInTrayActive && window.getStartMinimized()}
+          onClick={async () => {
+            window.setStartMinimized(!window.getStartMinimized());
+            forceUpdate();
+          }}
+          toggleDataTestId="start-minimized-settings-toggle"
+          rowDataTestId="start-minimized-settings-row"
         />
       </PanelButtonGroup>
       <SendWithShiftEnter />
