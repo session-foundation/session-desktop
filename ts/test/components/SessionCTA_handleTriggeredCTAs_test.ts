@@ -6,6 +6,8 @@ import {
   automaticDonationCTA,
   handleTriggeredCTAs,
   markProStatusConfirmedThisRun,
+  markProStatusSettledThisRun,
+  resetAutomaticCTAsForTesting,
 } from '../../components/dialog/SessionCTA';
 import { CTAVariant } from '../../components/dialog/cta/types';
 import { interfoldAnnouncementSchedule } from '../../components/dialog/cta/interfoldAnnouncement';
@@ -17,12 +19,21 @@ function dispatchedVariants(dispatch: Sinon.SinonSpy) {
   return dispatch.getCalls().map(call => call.args[0]?.payload?.variant);
 }
 
+/** Lets every pending promise callback run, so that a case can see what a waiting trigger has done. */
+async function flushPromises() {
+  await new Promise(resolve => {
+    setImmediate(resolve);
+  });
+}
+
 describe('handleTriggeredCTAs', () => {
   let storedItems: Record<string, any>;
   let storageGet: Sinon.SinonStub;
   let storagePut: Sinon.SinonStub;
   let getDBCreationTimestampMs: Sinon.SinonStub;
   let dispatch: Sinon.SinonSpy;
+  // The modal state the fake store reports. Dispatching a CTA opens it here, as the real reducer does.
+  let modals: Record<string, any>;
   // stubWindow does not restore, and later suites break on a leftover inboxStore without `dispatch`.
   let previousInboxStore: Window['inboxStore'];
   let previousFeatureFlags: Window['sessionBooleanFeatureFlags'];
@@ -33,7 +44,11 @@ describe('handleTriggeredCTAs', () => {
     TestUtils.stubWindowLog();
     TestUtils.stubURLCanParse();
     TestUtils.stubWindow('sessionBooleanFeatureFlags', { proAvailable: true } as any);
-    TestUtils.stubWindow('inboxStore', { getState: () => ({ modals: {} }) } as any);
+    modals = {};
+    TestUtils.stubWindow('inboxStore', { getState: () => ({ modals }) } as any);
+    resetAutomaticCTAsForTesting();
+    // Most cases are not about waiting for the Pro status, so it is settled unless a case says otherwise.
+    markProStatusSettledThisRun();
 
     storedItems = {};
     storageGet = TestUtils.stubStorage('get').callsFake((key: string) => storedItems[key]);
@@ -41,7 +56,11 @@ describe('handleTriggeredCTAs', () => {
     getDBCreationTimestampMs = TestUtils.stubData('getDBCreationTimestampMs').resolves(
       Date.now() - 30 * DURATION.DAYS
     );
-    dispatch = Sinon.spy();
+    dispatch = Sinon.spy((action: any) => {
+      if (action?.payload?.variant) {
+        modals.sessionProInfoModal = action.payload;
+      }
+    });
     // The Interfold announcement has been shown already unless a case clears this, so that it stays out
     // of the way of the cases about the other CTAs.
     storedItems[SettingsKey.interfoldAnnouncementShown] = true;
@@ -127,6 +146,198 @@ describe('handleTriggeredCTAs', () => {
 
       expect(dispatchedVariants(dispatch)).to.deep.eq([CTAVariant.PRO_EXPIRED]);
       expect(storedItems[SettingsKey.interfoldAnnouncementShown]).to.eq(undefined);
+    });
+  });
+
+  // At most one automatic prompt opens per app start, chosen in priority order, and the others wait for
+  // a later occasion. These cases cover each pair that can meet at app start.
+  describe('one automatic prompt per app start', () => {
+    const nowMs = interfoldAnnouncementSchedule.endsAtMs - DURATION.DAYS;
+    let clock: Sinon.SinonFakeTimers;
+
+    beforeEach(() => {
+      clock = Sinon.useFakeTimers({ now: nowMs, toFake: ['Date'] });
+      getDBCreationTimestampMs.resolves(nowMs - 30 * DURATION.DAYS);
+      delete storedItems[SettingsKey.interfoldAnnouncementShown];
+      storagePut.callsFake(async (key: string, value: any) => {
+        storedItems[key] = value;
+      });
+      // App start waits for the Pro status in these cases until the case settles it.
+      resetAutomaticCTAsForTesting();
+    });
+
+    afterEach(() => {
+      clock.restore();
+    });
+
+    /**
+     * Does what the first status fetch of a run does once it has armed or cleared the expiry marks. A
+     * failed fetch confirms nothing, so it only settles the status.
+     */
+    function firstStatusFetchFinishes({ succeeded }: { succeeded: boolean }) {
+      if (succeeded) {
+        markProStatusConfirmedThisRun();
+        void handleTriggeredCTAs(dispatch, false);
+      }
+      markProStatusSettledThisRun();
+    }
+
+    function closeTheOpenCTA() {
+      delete modals.sessionProInfoModal;
+    }
+
+    it('holds the announcement back until the Pro status is settled', async () => {
+      const appStart = handleTriggeredCTAs(dispatch, true);
+      await flushPromises();
+
+      expect(dispatch.callCount).to.eq(0);
+      expect(getDBCreationTimestampMs.callCount).to.eq(0);
+
+      firstStatusFetchFinishes({ succeeded: true });
+      await appStart;
+
+      expect(dispatchedVariants(dispatch)).to.deep.eq([CTAVariant.INTERFOLD_ANNOUNCEMENT]);
+      expect(storedItems[SettingsKey.interfoldAnnouncementShown]).to.eq(true);
+    });
+
+    it('shows an expiry CTA armed by the status it waited for, and the announcement at the next start', async () => {
+      const appStart = handleTriggeredCTAs(dispatch, true);
+      await flushPromises();
+
+      storedItems[SettingsKey.proExpiredCTA] = true;
+      firstStatusFetchFinishes({ succeeded: true });
+      await appStart;
+
+      expect(dispatchedVariants(dispatch)).to.deep.eq([CTAVariant.PRO_EXPIRED]);
+      expect(storedItems[SettingsKey.proExpiredCTA]).to.eq(false);
+      expect(storedItems[SettingsKey.interfoldAnnouncementShown]).to.eq(undefined);
+
+      closeTheOpenCTA();
+      await handleTriggeredCTAs(dispatch, true);
+
+      expect(dispatchedVariants(dispatch)).to.deep.eq([
+        CTAVariant.PRO_EXPIRED,
+        CTAVariant.INTERFOLD_ANNOUNCEMENT,
+      ]);
+      expect(storedItems[SettingsKey.interfoldAnnouncementShown]).to.eq(true);
+    });
+
+    it('opens nothing more at app start after an expiry CTA shown before it, even once that is closed', async () => {
+      storedItems[SettingsKey.proExpiringSoonCTA] = true;
+      firstStatusFetchFinishes({ succeeded: true });
+      closeTheOpenCTA();
+
+      await handleTriggeredCTAs(dispatch, true);
+
+      expect(dispatchedVariants(dispatch)).to.deep.eq([CTAVariant.PRO_EXPIRING_SOON]);
+      expect(storedItems[SettingsKey.interfoldAnnouncementShown]).to.eq(undefined);
+    });
+
+    it('shows the announcement when the status fetch fails, leaving an armed expiry CTA armed', async () => {
+      storedItems[SettingsKey.proExpiredCTA] = true;
+
+      const appStart = handleTriggeredCTAs(dispatch, true);
+      await flushPromises();
+      firstStatusFetchFinishes({ succeeded: false });
+      await appStart;
+
+      expect(dispatchedVariants(dispatch)).to.deep.eq([CTAVariant.INTERFOLD_ANNOUNCEMENT]);
+      expect(storedItems[SettingsKey.proExpiredCTA]).to.eq(true);
+    });
+
+    it('holds the announcement back while an expiry CTA waits for the Pro settings screen', async () => {
+      storedItems[SettingsKey.proExpiredCTA] = true;
+      modals.userSettingsModal = { userSettingsPage: 'pro' };
+      firstStatusFetchFinishes({ succeeded: true });
+
+      await handleTriggeredCTAs(dispatch, true);
+
+      expect(dispatch.callCount).to.eq(0);
+      expect(storedItems[SettingsKey.proExpiredCTA]).to.eq(true);
+      expect(storedItems[SettingsKey.interfoldAnnouncementShown]).to.eq(undefined);
+    });
+
+    it('defers an expiry CTA that arrives while the announcement is open to a later trigger', async () => {
+      // The startup gate decided not to fetch, so app start does not wait.
+      markProStatusSettledThisRun();
+      await handleTriggeredCTAs(dispatch, true);
+      expect(dispatchedVariants(dispatch)).to.deep.eq([CTAVariant.INTERFOLD_ANNOUNCEMENT]);
+
+      // A status fetch later in the run arms and confirms the Expired CTA.
+      storedItems[SettingsKey.proExpiredCTA] = true;
+      markProStatusConfirmedThisRun();
+      await handleTriggeredCTAs(dispatch, false);
+
+      expect(dispatchedVariants(dispatch)).to.deep.eq([CTAVariant.INTERFOLD_ANNOUNCEMENT]);
+      expect(storedItems[SettingsKey.proExpiredCTA]).to.eq(true);
+
+      // The next trigger after the announcement is closed, such as opening a conversation, shows it.
+      closeTheOpenCTA();
+      await handleTriggeredCTAs(dispatch, false);
+
+      expect(dispatchedVariants(dispatch)).to.deep.eq([
+        CTAVariant.INTERFOLD_ANNOUNCEMENT,
+        CTAVariant.PRO_EXPIRED,
+      ]);
+      expect(storedItems[SettingsKey.proExpiredCTA]).to.eq(false);
+    });
+
+    it('does not replace a CTA the user opened with an expiry CTA', async () => {
+      modals.sessionProInfoModal = { variant: CTAVariant.PRO_GENERIC };
+      storedItems[SettingsKey.proExpiringSoonCTA] = true;
+      markProStatusConfirmedThisRun();
+
+      await handleTriggeredCTAs(dispatch, false);
+
+      expect(dispatch.callCount).to.eq(0);
+      expect(storedItems[SettingsKey.proExpiringSoonCTA]).to.eq(true);
+    });
+
+    it('holds the donate appeal back behind an expiry CTA armed by the status it waited for', async () => {
+      Sinon.replace(automaticDonationCTA, 'enabled', true);
+      storedItems[SettingsKey.interfoldAnnouncementShown] = true;
+
+      const appStart = handleTriggeredCTAs(dispatch, true);
+      await flushPromises();
+      storedItems[SettingsKey.proExpiringSoonCTA] = true;
+      firstStatusFetchFinishes({ succeeded: true });
+      await appStart;
+
+      expect(dispatchedVariants(dispatch)).to.deep.eq([CTAVariant.PRO_EXPIRING_SOON]);
+      expect(getDBCreationTimestampMs.callCount).to.eq(0);
+    });
+
+    it('does not record the announcement when another CTA is already open', async () => {
+      markProStatusSettledThisRun();
+      modals.sessionProInfoModal = { variant: CTAVariant.PRO_GENERIC };
+
+      await handleTriggeredCTAs(dispatch, true);
+
+      expect(dispatch.callCount).to.eq(0);
+      expect(storedItems[SettingsKey.interfoldAnnouncementShown]).to.eq(undefined);
+    });
+
+    describe('Pro off', () => {
+      beforeEach(() => {
+        TestUtils.stubWindow('sessionBooleanFeatureFlags', { proAvailable: false } as any);
+      });
+
+      it('shows the announcement without waiting for a Pro status', async () => {
+        await handleTriggeredCTAs(dispatch, true);
+
+        expect(dispatchedVariants(dispatch)).to.deep.eq([CTAVariant.INTERFOLD_ANNOUNCEMENT]);
+        expect(storedItems[SettingsKey.interfoldAnnouncementShown]).to.eq(true);
+      });
+
+      it('shows the announcement over an expiry CTA left armed, which cannot show', async () => {
+        storedItems[SettingsKey.proExpiredCTA] = true;
+        markProStatusConfirmedThisRun();
+
+        await handleTriggeredCTAs(dispatch, true);
+
+        expect(dispatchedVariants(dispatch)).to.deep.eq([CTAVariant.INTERFOLD_ANNOUNCEMENT]);
+        expect(storedItems[SettingsKey.proExpiredCTA]).to.eq(true);
+      });
     });
   });
 

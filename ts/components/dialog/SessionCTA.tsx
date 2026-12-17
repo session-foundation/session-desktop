@@ -579,69 +579,175 @@ function aProSettingsScreenIsOpen(): boolean {
  */
 export const automaticDonationCTA = { enabled: false };
 
-export async function handleTriggeredCTAs(dispatch: Dispatch<any>, fromAppStart: boolean) {
-  // The Pro CTAs must never fire off an unconfirmed status: the flags are persisted, so a previous run's
-  // "expired" verdict outlives the entitlement it described, and showing it after an out-of-band renewal
-  // is the false-expired case this guard prevents. Every caller needs it — a status confirmed this
-  // session is not implied by having reached any particular entry point.
-  //
-  // `fromAppStart` is still needed below, where it *enables* the donate CTA rather than suppressing a
-  // Pro one. Those are different questions and must not be collapsed into one flag.
-  const proAvailable = getFeatureFlag('proAvailable');
+/**
+ * Whether app start knows if a Pro expiry CTA is due in this run: a status fetch has finished,
+ * successfully or not, or the startup gate has decided not to fetch.
+ *
+ * The prompts below the Pro expiry CTAs wait for this at app start, because the fetch is what arms an
+ * expiry CTA. Showing one of them first would let the expiry CTA arrive on top of it moments later.
+ */
+let proStatusSettledThisRun = false;
+let proStatusSettledWaiters: Array<() => void> = [];
 
+/**
+ * Records that this run's Pro status is settled, and releases app start if it is waiting for it. Every
+ * path that ends the startup status decision must call this, or the prompts below the Pro expiry CTAs
+ * wait for a later start.
+ */
+export function markProStatusSettledThisRun() {
+  proStatusSettledThisRun = true;
+  const waiters = proStatusSettledWaiters;
+  proStatusSettledWaiters = [];
+  waiters.forEach(resolve => resolve());
+}
+
+async function waitForProStatusSettledThisRun(): Promise<void> {
+  if (proStatusSettledThisRun) {
+    return;
+  }
+  await new Promise<void>(resolve => {
+    proStatusSettledWaiters.push(resolve);
+  });
+}
+
+/**
+ * The app start occasion, during which at most one automatic prompt may open.
+ *
+ * It is open from the start of the process, so that a Pro expiry CTA shown before app start chooses its
+ * prompt (by a status that arrived first, or by the mocks) counts against it, and it closes when app
+ * start has chosen. A later app start in the same process opens a new occasion.
+ */
+let appStartOccasion = { open: true, promptShown: false };
+
+function aSessionCTAIsOpen(): boolean {
+  return !!window.inboxStore?.getState().modals.sessionProInfoModal;
+}
+
+/**
+ * Reserves the CTA modal for an automatic prompt, and returns false if the prompt must wait for a later
+ * occasion instead.
+ *
+ * The CTA modal has a single slot, so an automatic prompt never opens while any CTA is open, including
+ * one the user opened, because it would replace it. While the app start occasion is open, only its first
+ * automatic prompt is allowed.
+ *
+ * The reservation is made synchronously. A caller must decide everything about its prompt before calling
+ * this, and must not test anything else afterwards, so that no other trigger can open a prompt between
+ * the reservation and the dispatch.
+ */
+function reserveAutomaticPrompt(): boolean {
+  if (aSessionCTAIsOpen()) {
+    return false;
+  }
+  if (appStartOccasion.open) {
+    if (appStartOccasion.promptShown) {
+      return false;
+    }
+    appStartOccasion.promptShown = true;
+  }
+  return true;
+}
+
+/**
+ * Shows the armed Pro expiry CTA if a status confirmed in this run allows it.
+ *
+ * Returns `held` when a CTA is armed and confirmed but has to wait for a later trigger. Its mark is left
+ * set, so that trigger shows it.
+ */
+async function showProExpiryCTAIfDue(dispatch: Dispatch<any>): Promise<'shown' | 'held' | 'none'> {
+  let armed: { key: string; variant: CTAVariant } | null = null;
   if (Storage.get(SettingsKey.proExpiringSoonCTA)) {
-    // An expiry CTA states something about the account, and showing it clears the mark, so it cannot be
-    // taken back. It therefore waits for a status confirmed in this run rather than for a moment that is
-    // merely past startup: a launch that skips or fails the status fetch knows nothing newer than the
-    // stored mark, and any later trigger — a conversation change, opening settings — would otherwise
-    // display it off that.
-    if (!proAvailable || !proStatusConfirmedThisRun || aProSettingsScreenIsOpen()) {
-      return;
-    }
-    dispatch(
-      updateSessionCTA({
-        variant: CTAVariant.PRO_EXPIRING_SOON,
-      })
-    );
-    await Storage.put(SettingsKey.proExpiringSoonCTA, false);
+    armed = { key: SettingsKey.proExpiringSoonCTA, variant: CTAVariant.PRO_EXPIRING_SOON };
   } else if (Storage.get(SettingsKey.proExpiredCTA)) {
-    if (!proAvailable || !proStatusConfirmedThisRun || aProSettingsScreenIsOpen()) {
-      return;
-    }
-    dispatch(
-      updateSessionCTA({
-        variant: CTAVariant.PRO_EXPIRED,
-      })
-    );
-    await Storage.put(SettingsKey.proExpiredCTA, false);
-  } else {
-    if (!fromAppStart) {
-      // The Interfold announcement and the donate CTA only ever show when the app starts.
-      return;
-    }
-    // The announcement takes priority over the donate CTA, which waits for a later start so that the
-    // two never show together.
-    const announcementShown = await showInterfoldAnnouncementIfDue(() =>
-      dispatch(updateSessionCTA({ variant: CTAVariant.INTERFOLD_ANNOUNCEMENT }))
-    );
-    if (announcementShown || !automaticDonationCTA.enabled) {
-      return;
-    }
-    const dbCreationTimestampMs = await Data.getDBCreationTimestampMs();
-    if (dbCreationTimestampMs && dbCreationTimestampMs + 7 * DURATION.DAYS < Date.now()) {
-      const donateUrlInteractions = getUrlInteractionsForUrl(APP_URL.DONATE);
-      const interactedWithUrl =
-        donateUrlInteractions.includes(URLInteraction.COPY) ||
-        donateUrlInteractions.includes(URLInteraction.OPEN);
+    armed = { key: SettingsKey.proExpiredCTA, variant: CTAVariant.PRO_EXPIRED };
+  }
+  // An expiry CTA states something about the account, and showing it clears the mark, so it cannot be
+  // taken back. It therefore waits for a status confirmed in this run rather than for a moment that is
+  // merely past startup: the marks are persisted, so a launch that skips or fails the status fetch
+  // knows nothing newer than a previous run's verdict, which an out-of-band renewal may have made false.
+  if (!armed || !getFeatureFlag('proAvailable') || !proStatusConfirmedThisRun) {
+    return 'none';
+  }
+  if (aProSettingsScreenIsOpen() || !reserveAutomaticPrompt()) {
+    return 'held';
+  }
+  dispatch(updateSessionCTA({ variant: armed.variant }));
+  await Storage.put(armed.key, false);
+  return 'shown';
+}
 
-      const donateCtaInteractions = getCtaInteractionsForCta(CTAVariant.DONATE_APPEAL);
-      // NOTE: if the appeal cta has never been shown we need to show it regardless of url interaction
-      if ((!interactedWithUrl || !donateCtaInteractions?.open) && !donateCTAShown) {
-        if (!donateCtaInteractions?.open || donateCtaInteractions.open < 4) {
-          dispatch(updateSessionCTA({ variant: CTAVariant.DONATE_APPEAL }));
-          donateCTAShown = true;
+/**
+ * Shows the automatic prompt that is due, if any.
+ *
+ * At app start (`fromAppStart`) at most one prompt opens, chosen in this order: a Pro expiry CTA, the
+ * Interfold announcement, then the donate appeal. A prompt that loses waits for a later app start. Every
+ * other trigger only considers the Pro expiry CTAs.
+ */
+export async function handleTriggeredCTAs(dispatch: Dispatch<any>, fromAppStart: boolean) {
+  if (!fromAppStart) {
+    await showProExpiryCTAIfDue(dispatch);
+    return;
+  }
+
+  if (!appStartOccasion.open) {
+    appStartOccasion = { open: true, promptShown: false };
+  }
+  try {
+    await showAppStartPrompt(dispatch);
+  } finally {
+    appStartOccasion.open = false;
+  }
+}
+
+async function showAppStartPrompt(dispatch: Dispatch<any>) {
+  if (getFeatureFlag('proAvailable')) {
+    // A Pro expiry CTA that could still be confirmed for this start keeps the lower prompts back until
+    // the status is settled. One that is armed but stays unconfirmed cannot show in this run, so it does
+    // not keep them back after that.
+    await waitForProStatusSettledThisRun();
+    if ((await showProExpiryCTAIfDue(dispatch)) !== 'none') {
+      return;
+    }
+  }
+  // A Pro expiry CTA that the status fetch raised on this occasion leaves nothing for app start to open.
+  if (appStartOccasion.promptShown) {
+    return;
+  }
+
+  const announcementShown = await showInterfoldAnnouncementIfDue({
+    reserve: reserveAutomaticPrompt,
+    show: () => dispatch(updateSessionCTA({ variant: CTAVariant.INTERFOLD_ANNOUNCEMENT })),
+  });
+  if (announcementShown || !automaticDonationCTA.enabled) {
+    return;
+  }
+  const dbCreationTimestampMs = await Data.getDBCreationTimestampMs();
+  if (dbCreationTimestampMs && dbCreationTimestampMs + 7 * DURATION.DAYS < Date.now()) {
+    const donateUrlInteractions = getUrlInteractionsForUrl(APP_URL.DONATE);
+    const interactedWithUrl =
+      donateUrlInteractions.includes(URLInteraction.COPY) ||
+      donateUrlInteractions.includes(URLInteraction.OPEN);
+
+    const donateCtaInteractions = getCtaInteractionsForCta(CTAVariant.DONATE_APPEAL);
+    // NOTE: if the appeal cta has never been shown we need to show it regardless of url interaction
+    if ((!interactedWithUrl || !donateCtaInteractions?.open) && !donateCTAShown) {
+      if (!donateCtaInteractions?.open || donateCtaInteractions.open < 4) {
+        if (!reserveAutomaticPrompt()) {
+          return;
         }
+        dispatch(updateSessionCTA({ variant: CTAVariant.DONATE_APPEAL }));
+        donateCTAShown = true;
       }
     }
   }
+}
+
+/**
+ * Restores the per-run state of the automatic prompts to that of a new process. This is for tests only.
+ */
+export function resetAutomaticCTAsForTesting() {
+  proStatusConfirmedThisRun = false;
+  proStatusSettledThisRun = false;
+  proStatusSettledWaiters = [];
+  appStartOccasion = { open: true, promptShown: false };
 }

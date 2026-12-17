@@ -28,6 +28,7 @@ import { LibSessionUtil } from '../../session/utils/libsession/libsession_utils'
 import {
   handleTriggeredCTAs,
   markProStatusConfirmedThisRun,
+  markProStatusSettledThisRun,
 } from '../../components/dialog/SessionCTA';
 
 type RequestState<D = unknown> = {
@@ -600,6 +601,7 @@ export async function applyMockedProStatusAtStartup(
   // the network produced it.
   markProStatusConfirmedThisRun();
   void handleTriggeredCTAs(dispatch, false);
+  markProStatusSettledThisRun();
   firstFetchProStatusHappened = true;
   return true;
 }
@@ -848,6 +850,11 @@ async function writeProAutoRenewingToConfig(autoRenewing: boolean): Promise<void
 }
 
 /**
+ * Whether a status fetch started by the startup gate has not reported back yet.
+ */
+let startupGateFetchPending = false;
+
+/**
  * The gated cold-start status refresh (trigger #1). Arms #6 for this session whether or not the gate
  * allows the fetch.
  */
@@ -860,8 +867,14 @@ export async function refreshProStatusOnStartupIfNeeded(): Promise<void> {
   void scheduleUserExpiryStatusWake();
 
   if (!(await coldStartShouldFetchProStatus())) {
+    // A fetch this gate started earlier in the run, on regaining focus, can still be in flight, and its
+    // response is what settles the status then.
+    if (!startupGateFetchPending) {
+      markProStatusSettledThisRun();
+    }
     return;
   }
+  startupGateFetchPending = true;
   await Storage.put(SettingsKey.proStatusLastStartupFetchMs, NetworkTime.now());
   // Not `immediate`: on a cold start nothing has been fetched this run, so the floor is only in play
   // if a previous run fetched within the last minute — in which case dropping it is correct.
@@ -1194,6 +1207,11 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
           }
           firstFetchProStatusHappened = true;
         }
+        // After the trigger above, so that a CTA it shows has reserved the app start occasion before app
+        // start is released to choose its own prompt. A failed fetch settles the status too: it leaves
+        // nothing new to confirm in this run.
+        startupGateFetchPending = false;
+        markProStatusSettledThisRun();
 
         if (response) {
           await putProStatusInStorage(response);
