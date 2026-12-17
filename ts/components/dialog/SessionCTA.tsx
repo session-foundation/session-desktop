@@ -560,17 +560,44 @@ export function markProStatusConfirmedThisRun() {
 }
 
 /**
- * Whether a Pro settings screen is open.
+ * Whether any modal is open, including a CTA, a dialog or a Settings screen.
  *
- * These CTAs are raised by a DATA event — the first confirmed status of the run — so unlike a CTA raised
- * from a view they can land wherever the user happens to be, including on the one screen that already
- * states the plan and offers the same action. Raising it there talks over a better answer, so it waits;
- * the mark is not cleared, and the next trigger shows it somewhere it adds something.
+ * The Pro expiry CTAs are raised by data events, such as the first confirmed status of the run, so
+ * unlike a CTA raised from a view they can arrive wherever the user happens to be. An expiry CTA
+ * therefore never opens while a modal is open: it would be stacked over a dialog the user is answering,
+ * or over a Pro settings screen that already states the plan and offers the same action.
  */
-function aProSettingsScreenIsOpen(): boolean {
-  const page = window.inboxStore?.getState().modals.userSettingsModal?.userSettingsPage;
+function aModalIsOpen(): boolean {
+  return (window.inboxStore?.getState().modals.modalStack.length ?? 0) > 0;
+}
 
-  return page === 'pro' || page === 'proNonOriginating';
+let stopWaitingForModalsToClose: (() => void) | null = null;
+
+/**
+ * Checks for a due Pro expiry CTA again once no modal is open.
+ *
+ * An expiry CTA held by an open modal keeps its mark. Without this re-check it would wait for the user
+ * to open a conversation, close Settings or restart the app, which may never happen while the app
+ * stays open on one screen. The store is watched only while such a CTA is held.
+ *
+ * The check runs after the event that closed the last modal has been handled, because an action button
+ * can close its CTA and then open another modal in the same event, and the check has to see that modal.
+ */
+function showProExpiryCTAOnceModalsClose(dispatch: Dispatch<any>) {
+  const store = window.inboxStore;
+  if (stopWaitingForModalsToClose || !store) {
+    return;
+  }
+  stopWaitingForModalsToClose = store.subscribe(() => {
+    if (aModalIsOpen()) {
+      return;
+    }
+    stopWaitingForModalsToClose?.();
+    stopWaitingForModalsToClose = null;
+    setTimeout(() => {
+      void handleTriggeredCTAs(dispatch, false);
+    }, 0);
+  });
 }
 
 /**
@@ -652,7 +679,7 @@ function reserveAutomaticPrompt(): boolean {
  * Shows the armed Pro expiry CTA if a status confirmed in this run allows it.
  *
  * Returns `held` when a CTA is armed and confirmed but has to wait for a later trigger. Its mark is left
- * set, so that trigger shows it.
+ * set, so that trigger shows it. A CTA held by an open modal is checked again once no modal is open.
  */
 async function showProExpiryCTAIfDue(dispatch: Dispatch<any>): Promise<'shown' | 'held' | 'none'> {
   let armed: { key: string; variant: CTAVariant } | null = null;
@@ -668,7 +695,11 @@ async function showProExpiryCTAIfDue(dispatch: Dispatch<any>): Promise<'shown' |
   if (!armed || !getFeatureFlag('proAvailable') || !proStatusConfirmedThisRun) {
     return 'none';
   }
-  if (aProSettingsScreenIsOpen() || !reserveAutomaticPrompt()) {
+  if (aModalIsOpen()) {
+    showProExpiryCTAOnceModalsClose(dispatch);
+    return 'held';
+  }
+  if (!reserveAutomaticPrompt()) {
     return 'held';
   }
   dispatch(updateSessionCTA({ variant: armed.variant }));
@@ -750,4 +781,6 @@ export function resetAutomaticCTAsForTesting() {
   proStatusSettledThisRun = false;
   proStatusSettledWaiters = [];
   appStartOccasion = { open: true, promptShown: false };
+  stopWaitingForModalsToClose?.();
+  stopWaitingForModalsToClose = null;
 }
