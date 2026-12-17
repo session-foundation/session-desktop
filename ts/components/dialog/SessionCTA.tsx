@@ -49,6 +49,7 @@ import {
   getCtaInteractionsForCta,
   registerCtaInteraction,
 } from '../../util/ctaHistory';
+import { showInterfoldAnnouncementIfDue } from './cta/interfoldAnnouncement';
 
 let donateCTAShown = false;
 
@@ -182,6 +183,11 @@ function getImage(variant: CTAVariant): ReactNode {
     case CTAVariant.DONATE_APPEAL:
       return <StyledCTAImage src="images/cta/donate-appeal.webp" $withSmallGradient={true} />;
 
+    case CTAVariant.INTERFOLD_ANNOUNCEMENT:
+      return (
+        <StyledCTAImage src="images/cta/interfold-announcement.webp" $withSmallGradient={true} />
+      );
+
     default:
       assertUnreachable(variant, 'getImage');
       throw new Error('unreachable');
@@ -197,6 +203,11 @@ function DonateAppealTitle() {
   return <StyledDonateAppealTitleContainer token="ongoingAppeal" />;
 }
 
+const StyledInterfoldAnnouncementTitle = styled.span`
+  text-align: center;
+  margin-inline: var(--margins-xs);
+`;
+
 function getTitle(variant: CTAVariantExcludingProCTAs) {
   switch (variant) {
     case CTAVariant.DONATE_GENERIC:
@@ -204,6 +215,13 @@ function getTitle(variant: CTAVariantExcludingProCTAs) {
 
     case CTAVariant.DONATE_APPEAL:
       return <DonateAppealTitle />;
+
+    case CTAVariant.INTERFOLD_ANNOUNCEMENT:
+      return (
+        <StyledInterfoldAnnouncementTitle>
+          <Localizer token="announcementInterfoldTitle" />
+        </StyledInterfoldAnnouncementTitle>
+      );
 
     default:
       assertUnreachable(variant, 'CtaTitle');
@@ -227,6 +245,9 @@ function getDescription(variant: CTAVariantExcludingProCTAs) {
 
     case CTAVariant.DONATE_APPEAL:
       return <Localizer token="ongoingAppealDescription" />;
+
+    case CTAVariant.INTERFOLD_ANNOUNCEMENT:
+      return <Localizer token="announcementInterfoldDescription" />;
 
     default:
       assertUnreachable(variant, 'CtaTitle');
@@ -321,6 +342,25 @@ function Buttons({
       );
     }
 
+    if (variant === CTAVariant.INTERFOLD_ANNOUNCEMENT) {
+      return (
+        <SessionButtonShiny
+          {...proButtonProps}
+          shinyContainerStyle={{
+            width: baseStyle.width,
+          }}
+          onClick={() => {
+            void registerCtaInteraction(variant, CTAInteraction.ACTION);
+            showLinkVisitWarningDialog(APP_URL.INTERFOLD_ANNOUNCEMENT, dispatch);
+            onClose();
+          }}
+          dataTestId="cta-confirm-button"
+        >
+          <Localizer token="readMoreCapital" />
+        </SessionButtonShiny>
+      );
+    }
+
     let settingsModalProps: UserSettingsModalState = {
       userSettingsPage: 'pro',
       hideBackButton: true,
@@ -377,6 +417,9 @@ function Buttons({
     }
     if (variant === CTAVariant.DONATE_GENERIC) {
       return 'maybeLater';
+    }
+    if (variant === CTAVariant.INTERFOLD_ANNOUNCEMENT) {
+      return 'close';
     }
     return actionButton && variant !== CTAVariant.PRO_EXPIRING_SOON ? 'cancel' : 'close';
   }, [variant, hasCloseButton, actionButton]);
@@ -572,11 +615,16 @@ export async function handleTriggeredCTAs(dispatch: Dispatch<any>, fromAppStart:
     );
     await Storage.put(SettingsKey.proExpiredCTA, false);
   } else {
-    if (!automaticDonationCTA.enabled) {
+    if (!fromAppStart) {
+      // The Interfold announcement and the donate CTA only ever show when the app starts.
       return;
     }
-    if (!fromAppStart) {
-      // we only want to show the DonateCTA when the app starts, if needed
+    // The announcement takes priority over the donate CTA, which waits for a later start so that the
+    // two never show together.
+    const announcementShown = await showInterfoldAnnouncementIfDue(() =>
+      dispatch(updateSessionCTA({ variant: CTAVariant.INTERFOLD_ANNOUNCEMENT }))
+    );
+    if (announcementShown || !automaticDonationCTA.enabled) {
       return;
     }
     const dbCreationTimestampMs = await Data.getDBCreationTimestampMs();
