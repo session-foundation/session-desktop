@@ -124,6 +124,8 @@ export const SettingsKey = {
   // NOTE: for these CTAs undefined means it has never been shown in this cycle of pro access, true means it needs to be shown and false means it has been shown and dont show it again.
   proExpiringSoonCTA: 'proExpiringSoonCTA',
   proExpiredCTA: 'proExpiredCTA',
+  /** Set once the Interfold announcement has been shown, after which it never shows again. */
+  interfoldAnnouncementShown: 'interfoldAnnouncementShown',
   /**
    * The three values behind the unsupported-message banner, number | undefined (ms since epoch, network
    * time). See `unsupportedBannerState` for how they combine.
