@@ -3,6 +3,7 @@ import AbortController from 'abort-controller';
 import chai from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import { describe } from 'mocha';
+import { Response } from 'node-fetch';
 import Sinon, * as sinon from 'sinon';
 
 import * as SnodeAPI from '../../../../session/apis/snode_api';
@@ -128,6 +129,79 @@ describe('OnionPathsErrors', () => {
 
   afterEach(() => {
     Sinon.restore();
+  });
+
+  describe('processOnionResponseV4', () => {
+    const processResponse = (response?: Response) =>
+      Onions.processOnionResponseV4({
+        response,
+        symmetricKey: new ArrayBuffer(32),
+        guardNode: oldOnionPaths[0][0],
+      });
+
+    [
+      { status: 404, body: '<html><title>404 Not Found</title></html>' },
+      { status: 403, body: '' },
+      { status: 400, body: 'Bad Request' },
+      { status: 503, body: 'Service Unavailable' },
+      { status: 504, body: '' },
+      { status: 500, body: 'Internal Server Error' },
+      { status: 502, body: 'Bad Gateway' },
+      { status: 504, body: '<html>Gateway Timeout</html>' },
+      { status: 302, body: '<html>Redirect</html>' },
+    ].forEach(({ status, body }) => {
+      it(`rejects a server ${status} (${body || 'empty'}) without path penalties`, async () => {
+        await expect(processResponse(new Response(body, { status }))).to.be.rejectedWith(
+          String(status)
+        );
+        expect(incrementBadPathCountOrDropSpy.callCount).to.eq(0);
+        expect(incrementBadSnodeCountOrDropSpy.callCount).to.eq(0);
+        expect(dropSnodeFromSnodePool.callCount).to.eq(0);
+      });
+    });
+
+    it('still counts a missing response against the path', async () => {
+      await expect(processResponse()).to.be.rejectedWith('Bad Path handled');
+      expect(incrementBadPathCountOrDropSpy.callCount).to.eq(1);
+    });
+
+    const key = 'ab'.repeat(32);
+    [
+      { status: 400, body: 'Invalid ciphertext' },
+      {
+        status: 400,
+        body: 'Error parsing onion request: Unexpected payload size 0, expected >= 1',
+      },
+      { status: 400, body: 'Invalid internal onion request: ephemeral key not found' },
+      { status: 400, body: 'onion request max path length exceeded' },
+      { status: 400, body: 'invalid Content-Length' },
+      { status: 413, body: 'Request body too large' },
+      { status: 500, body: 'Invalid response from snode' },
+      { status: 500, body: 'Internal Server Error\n' },
+      { status: 502, body: `Next node is currently unreachable: ${key}` },
+      { status: 502, body: 'Response too large' },
+      { status: 502, body: "Invalid endpoint 'onion_request'" },
+      { status: 502, body: 'An error occurred while processing the request' },
+      { status: 503, body: `Snode not ready: ${key}` },
+      { status: 503, body: 'Service node is not ready: not done syncing\n' },
+      { status: 503, body: 'Server busy, try again later' },
+      { status: 503, body: 'Server shutting down' },
+      { status: 504, body: 'Request time out' },
+    ].forEach(({ status, body }) => {
+      it(`counts a relay error against the path (${status} ${body.trim()})`, async () => {
+        await expect(processResponse(new Response(body, { status }))).to.be.rejectedWith(
+          'Bad Path handled'
+        );
+        expect(incrementBadPathCountOrDropSpy.callCount).to.eq(1);
+      });
+    });
+
+    it('still removes a missing intermediate node on a 502', async () => {
+      const node = oldOnionPaths[0][1].pubkey_ed25519;
+      const response = new Response(NEXT_NODE_NOT_FOUND_PREFIX + node, { status: 502 });
+      await expect(processResponse(response)).to.be.rejectedWith('Bad Path handled');
+      expect(dropSnodeFromSnodePool.calledOnceWith(node)).to.eq(true);
+    });
   });
 
   describe('processOnionResponse', () => {

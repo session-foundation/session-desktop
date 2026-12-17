@@ -442,6 +442,44 @@ async function processAnyOtherErrorAtDestination(
   }
 }
 
+function isOnionPathError(status: number, body: string) {
+  switch (status) {
+    case STATUS_NO_STATUS:
+      return true;
+    case 400:
+      return (
+        body === 'Invalid ciphertext' ||
+        body.startsWith('Error parsing onion request: ') ||
+        body.startsWith('Invalid internal onion request: ') ||
+        body === 'onion request max path length exceeded' ||
+        body === 'invalid Content-Length'
+      );
+    case 413:
+      return body === 'Request body too large';
+    case 500:
+      return body === 'Invalid response from snode' || body === 'Internal Server Error\n';
+    case 502:
+      return (
+        body.startsWith(NEXT_NODE_NOT_FOUND_PREFIX) ||
+        body.startsWith('Next node is currently unreachable: ') ||
+        body === 'Response too large' ||
+        body === "Invalid endpoint 'onion_request'" ||
+        body === 'An error occurred while processing the request'
+      );
+    case 503:
+      return (
+        body.startsWith('Snode not ready: ') ||
+        body.startsWith('Service node is not ready: ') ||
+        body === 'Server busy, try again later' ||
+        body === 'Server shutting down'
+      );
+    case 504:
+      return body === 'Request time out';
+    default:
+      return false;
+  }
+}
+
 async function processOnionRequestErrorOnPath(
   httpStatusCode: number, // this is the one on the response object, not inside the json response
   ciphertext: string | ArrayBuffer,
@@ -470,6 +508,16 @@ async function processOnionRequestErrorOnPath(
 
   process406Or425Error(httpStatusCode);
   await process421Error(httpStatusCode, cipherAsString, associatedWith, destinationEd25519Key);
+
+  if (
+    !destinationEd25519Key &&
+    httpStatusCode !== 200 &&
+    !isOnionPathError(httpStatusCode, cipherAsString)
+  ) {
+    processOxenServerError(httpStatusCode, cipherAsString);
+    throw new Error(`Onion destination returned status ${httpStatusCode}`);
+  }
+
   await processAnyOtherErrorOnPath(
     httpStatusCode,
     guardNodeEd25519,
