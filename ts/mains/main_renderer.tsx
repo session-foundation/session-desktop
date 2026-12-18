@@ -56,6 +56,18 @@ window.log.info('background page reloaded');
 
 window.log.info('environment:', window.getEnvironment());
 
+try {
+  new PerformanceObserver(list => {
+    for (const entry of list.getEntries()) {
+      if (entry.duration >= 500) {
+        window.log.warn(`renderer blocked for ${Math.round(entry.duration)}ms`);
+      }
+    }
+  }).observe({ type: 'longtask', buffered: true });
+} catch (e) {
+  window.log.warn('longtask observer unavailable:', e.message);
+}
+
 let newVersion = false;
 
 window.document.title = window.getTitle();

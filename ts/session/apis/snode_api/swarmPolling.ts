@@ -498,6 +498,11 @@ export class SwarmPolling {
     // Read at the start for the same reason: whether this poll fetches the config namespaces from
     // the start is what decides whether it can end a withdrawal after a failed merge.
     const refetchConfigFromStart = ConfigRecovery.configRefetchIsDue(pubkey);
+    if (refetchConfigFromStart) {
+      window.log.info(
+        `SwarmPolling: re-fetching every config message of ${ed25519Str(pubkey)} from the start after an incomplete merge`
+      );
+    }
     const namespaces = this.getNamespacesToPollFrom(type);
     const swarmSnodes = await SnodePool.getSwarmFor(pubkey);
     let resultsFromAllNamespaces: RetrieveMessagesResultsMergedBatched | null;
@@ -618,6 +623,9 @@ export class SwarmPolling {
       // advanced past the message we failed to merge, so it will never be offered again — the next
       // poll would come back empty, look clean, and re-authorise recovery over state we know we
       // never took in. Only a later poll that fetches the config namespaces from the start ends it.
+      window.log.warn(
+        `SwarmPolling: incomplete config merge for ${ed25519Str(pubkey)}, its config will be re-fetched from the start`
+      );
       ConfigRecovery.markMergeIncompleteForSwarm(pubkey);
     }
 

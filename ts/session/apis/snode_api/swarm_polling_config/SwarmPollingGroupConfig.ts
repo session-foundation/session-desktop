@@ -214,6 +214,7 @@ async function handleGroupSharedConfigMessages(
   groupConfigMessages: Array<RetrieveMessageItemWithNamespace>,
   groupPk: GroupPubkeyType
 ): Promise<boolean> {
+  const startedAt = Date.now();
   try {
     window.log.info(
       `received groupConfigMessages count: ${groupConfigMessages.length} for groupPk:${ed25519Str(
@@ -277,10 +278,13 @@ async function handleGroupSharedConfigMessages(
         `handleGroupSharedConfigMessages: merged ${mergedCount}/${fetchedCount} config messages for ${ed25519Str(groupPk)}`
       );
     }
+    window.log.info(
+      `handleGroupSharedConfigMessages: ${ed25519Str(groupPk)} merged ${mergedCount}/${fetchedCount} in ${Date.now() - startedAt}ms`
+    );
     return mergedCount === fetchedCount;
   } catch (e) {
     window.log.warn(
-      `handleGroupSharedConfigMessages of ${groupConfigMessages.length} failed with ${e.message}`
+      `handleGroupSharedConfigMessages of ${groupConfigMessages.length} for ${ed25519Str(groupPk)} failed after ${Date.now() - startedAt}ms with ${e.message}`
     );
     // not rethrowing
     return false;
