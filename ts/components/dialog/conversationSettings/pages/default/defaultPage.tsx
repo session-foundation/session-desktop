@@ -18,6 +18,8 @@ import {
   PinUnpinButton,
   NotificationPanelButton,
   UpdateGroupMembersButton,
+  UpgradeGroupButton,
+  RemoveProButton,
   AttachmentsButton,
   UpdateDisappearingMessagesButton,
   ClearAllMessagesButton,
@@ -64,9 +66,11 @@ function GroupV2AdminActions({ conversationId }: WithConvoId) {
     <>
       <AdminSettingsTitle />
       <PanelButtonGroup>
+        <UpgradeGroupButton conversationId={conversationId} asAdmin={true} />
         <InviteContactsToGroupV2Button conversationId={conversationId} />
         <UpdateGroupMembersButton conversationId={conversationId} asAdmin={true} />
         <UpdateDisappearingMessagesButton conversationId={conversationId} asAdmin={true} />
+        <RemoveProButton conversationId={conversationId} />
       </PanelButtonGroup>
     </>
   );
@@ -190,6 +194,7 @@ function DefaultPageForGroupV2({ conversationId }: WithConvoId) {
           <PinUnpinButton conversationId={conversationId} />
           <NotificationPanelButton convoId={conversationId} />
           <UpdateGroupMembersButton conversationId={conversationId} asAdmin={false} />
+          <UpgradeGroupButton conversationId={conversationId} asAdmin={false} />
           <AttachmentsButton conversationId={conversationId} />
         </PanelButtonGroup>
       ) : null}

@@ -19,6 +19,7 @@ import {
 } from '../../interactions/types';
 import { tr, type TrArgs } from '../../localization';
 import { ConvoHub } from '../../session/conversations';
+import { GroupAdminProProof } from '../../session/group/groupAdminProProof';
 import { PubKey } from '../../session/types';
 import { getAppDispatch } from '../../state/dispatch';
 import { updateConfirmModal, updateConversationSettingsModal } from '../../state/ducks/modalDialog';
@@ -115,6 +116,9 @@ export function useShowLeaveOrDeleteGroupCb(
         if (PubKey.is05Pubkey(conversationId)) {
           throw new Error('useShowLeaveOrDeleteGroupCb expects a 03-group');
         } else if (PubKey.is03Pubkey(conversationId)) {
+          if (weAreAdmin) {
+            await GroupAdminProProof.removeOurProofBeforeLeaving(conversationId);
+          }
           await ConvoHub.use().deleteGroup(conversationId, {
             fromSyncMessage: false,
             sendLeaveMessage: deleteType === 'leave',

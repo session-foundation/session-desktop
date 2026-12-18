@@ -10,6 +10,8 @@ import { assertUnreachable } from '../../types/sqlSharedTypes';
 import { ProIconButton } from '../buttons/ProButton';
 import { CTAVariant, type ProCTAVariant } from './cta/types';
 import { useProBackendProStatus } from '../../state/selectors/proBackendData';
+import { GroupMemberLimitCopy } from '../../session/utils/GroupMemberLimitCopy';
+import LIBSESSION_CONSTANTS from '../../session/utils/libsession/libsession_constants';
 
 const variantsWithoutFeatureList = [
   CTAVariant.PRO_GROUP_NON_ADMIN,
@@ -172,9 +174,32 @@ function getDescription(variant: ProCTAVariant, userHasProExpired: boolean): Rea
     case CTAVariant.PRO_EXPIRED:
       return <Localizer token="proExpiredDescription" />;
 
-    // TODO: Group CTA string dont all exist yet and need to be implemented later
-    case CTAVariant.PRO_GROUP_ADMIN:
+    case CTAVariant.PRO_GROUP_ADMIN: {
+      // Only offered for a group that isn't Pro while Pro is enabled, so its limit is the standard one.
+      const [heading, body] = (
+        userHasProExpired
+          ? GroupMemberLimitCopy.proRenewLargerGroups
+          : GroupMemberLimitCopy.proCallToActionLargerGroups
+      )(LIBSESSION_CONSTANTS.GROUP_MEMBER_LIMIT_STANDARD).split('<br/>');
+      return (
+        <span>
+          {heading}
+          <br />
+          {body}
+        </span>
+      );
+    }
+
     case CTAVariant.PRO_GROUP_NON_ADMIN:
+      return (
+        <span>
+          {GroupMemberLimitCopy.proGroupUpgradeNonAdmin(
+            LIBSESSION_CONSTANTS.GROUP_MEMBER_LIMIT_PRO
+          )}
+        </span>
+      );
+
+    // TODO: Group CTA string dont all exist yet and need to be implemented later
     case CTAVariant.PRO_GROUP_ACTIVATED:
       return (
         <span>

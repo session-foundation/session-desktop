@@ -2,6 +2,7 @@ import { toast } from 'react-toastify';
 import { SessionToast, SessionToastType } from '../../components/basic/SessionToast';
 import { getPromotedGroupUpdateChangeStr } from '../../models/groupUpdate';
 import { tStripped, tStrippedWithObj } from '../../localization/localeTools';
+import { GroupMemberLimitCopy } from './GroupMemberLimitCopy';
 import { userSettingsModal } from '../../state/ducks/modalDialog';
 
 // if you push a toast manually with toast...() be sure to set the type attribute of the SessionToast component
@@ -149,6 +150,20 @@ export function pushOriginalNotFound() {
 
 export function pushTooManyMembers() {
   pushToastError('groupAddMemberMaximum', tStripped('groupAddMemberMaximum'));
+}
+
+/**
+ * Explains why members can't be added: the group's limit.
+ */
+export function pushGroupMemberLimit(limit: number) {
+  pushToastError('groupMemberLimit', GroupMemberLimitCopy.groupMemberLimitReached(limit));
+}
+
+/**
+ * Our plan is active but its proof isn't usable yet, so a Pro action has to wait for it.
+ */
+export function pushCheckingProStatus() {
+  pushToastInfo('checkingProStatus', tStripped('checkingProStatusContinue'));
 }
 
 export function pushMessageRequestPending() {

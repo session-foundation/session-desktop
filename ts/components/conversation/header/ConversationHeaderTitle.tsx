@@ -9,6 +9,7 @@ import {
   useSelectedConversationKey,
   useSelectedIsBlocked,
   useSelectedIsGroupOrCommunity,
+  useSelectedIsGroupV2,
   useSelectedIsKickedFromGroup,
   useSelectedIsLegacyGroup,
   useSelectedIsNoteToSelf,
@@ -174,10 +175,12 @@ function useConversationHeaderTitleInternal() {
   const isBlocked = useSelectedIsBlocked();
   const expirationMode = useSelectedConversationDisappearingMode();
 
+  const isGroupV2 = useSelectedIsGroupV2();
+
   const showProBadgeForUser = useShowProBadgeFor(convoId);
   const showPro = useProBadgeOnClickCb({
     context: 'conversation-header-title',
-    args: { userHasPro: showProBadgeForUser, isMe },
+    args: { userHasPro: showProBadgeForUser, isMe, isGroupV2 },
   });
   const showConvoSettingsCb = useShowConversationSettingsFor(convoId);
 

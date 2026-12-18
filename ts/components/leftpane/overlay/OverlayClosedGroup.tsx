@@ -10,7 +10,6 @@ import { getAppDispatch } from '../../../state/dispatch';
 import { MemberListItem } from '../../MemberListItem';
 import { SessionButton, SessionButtonColor } from '../../basic/SessionButton';
 
-import { VALIDATION } from '../../../session/constants';
 import { ToastUtils } from '../../../session/utils';
 import LIBSESSION_CONSTANTS from '../../../session/utils/libsession/libsession_constants';
 import { groupInfoActions } from '../../../state/ducks/metaGroups';
@@ -29,11 +28,26 @@ import { searchActions } from '../../../state/ducks/search';
 import { useContactsToInviteTo } from '../../../hooks/useContactsToInviteToGroup';
 import { NoContacts, NoResultsForSearch } from '../../search/NoResults';
 import { SimpleSessionTextarea } from '../../inputs/SimpleSessionTextarea';
-import { tr, tStripped } from '../../../localization/localeTools';
+import { tr } from '../../../localization/localeTools';
 import { getFeatureFlag } from '../../../state/ducks/types/releasedFeaturesReduxTypes';
 import { useEscBlurThenHandler } from '../../../hooks/useKeyboardShortcut';
+import { getIsProAvailableMemo } from '../../../hooks/useIsProAvailable';
+import { useCurrentUserHasPro, useCurrentUserHasProAccess } from '../../../hooks/useHasPro';
+import { GroupMemberLimit, type PickerButtonState } from '../../../session/utils/GroupMemberLimit';
+import { GroupMemberLimitCopy } from '../../../session/utils/GroupMemberLimitCopy';
+import { GroupMemberCapacity } from '../../group/GroupMemberCapacity';
+import { TextWithProBadge } from '../../group/TextWithProBadge';
+import { useShowSessionCTACbWithVariant } from '../../dialog/SessionCTA';
+import { CTAVariant } from '../../dialog/cta/types';
 
 const ROW_HEIGHT = 50;
+
+const StyledCreateProGroupLine = styled.div`
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary-color);
+  text-align: center;
+  margin-bottom: var(--margins-sm);
+`;
 
 const StyledGroupMemberListContainer = styled.div`
   display: flex;
@@ -62,6 +76,9 @@ function useGroupName() {
 // NOTE: [react-compiler] this convinces the compiler the hook is static
 const useOurPkStrInternal = useOurPkStr;
 const useIsCreatingGroupFromUIPendingInternal = useIsCreatingGroupFromUIPending;
+const useCurrentUserHasProAccessInternal = useCurrentUserHasProAccess;
+const useCurrentUserHasProInternal = useCurrentUserHasPro;
+const useShowSessionCTACbWithVariantInternal = useShowSessionCTACbWithVariant;
 
 // NOTE: [react-compiler] this convinces the compiler the hook is static
 function useContactsToInviteToInternal() {
@@ -75,6 +92,28 @@ function useGroupNameError() {
 
 const useEscBlurThenHandlerLocal = useEscBlurThenHandler;
 
+function CreateButtonContent({ state }: { state: PickerButtonState }) {
+  switch (state.kind) {
+    case 'submitPro':
+    case 'proLoading': {
+      const [before, after] = GroupMemberLimitCopy.proGroupCreate.split('{icon}');
+      return (
+        <TextWithProBadge
+          before={before.trim()}
+          after={after.trim()}
+          badgeDataTestId="create-group-pro-badge"
+        />
+      );
+    }
+    case 'upgrade':
+      return <TextWithProBadge before={tr('upgradeTo')} badgeDataTestId="group-limit-pro-badge" />;
+    case 'overLimit':
+      return <>{GroupMemberLimitCopy.groupMemberLimitOver(state.over)}</>;
+    default:
+      return <>{tr('create')}</>;
+  }
+}
+
 export const OverlayClosedGroupV2 = () => {
   const dispatch = getAppDispatch();
   const us = useOurPkStrInternal();
@@ -85,6 +124,31 @@ export const OverlayClosedGroupV2 = () => {
   const { groupNameError, setGroupNameError } = useGroupNameError();
 
   const selectedMemberIds = useSelectedMemberIds();
+  const proEnabled = getIsProAvailableMemo();
+  const weHaveProAccess = useCurrentUserHasProAccessInternal();
+  const weHaveActivePlan = useCurrentUserHasProInternal();
+  const showSessionCTA = useShowSessionCTACbWithVariantInternal();
+  // Selecting past the limit is allowed, so that the button can say by how much, or offer Pro when
+  // it would raise the limit.
+  const memberLimit = GroupMemberLimit.createScreenLimit({
+    selectedCount: selectedMemberIds.length,
+    proEnabled,
+    weHaveProAccess:
+      weHaveProAccess ||
+      GroupMemberLimit.ourProIsLoading({ proEnabled, weHaveProAccess, weHaveActivePlan }),
+  });
+  const buttonState = GroupMemberLimit.createButtonState({
+    selectedCount: selectedMemberIds.length,
+    proEnabled,
+    weHaveProAccess,
+    weHaveActivePlan,
+  });
+  const proLine = GroupMemberLimit.createScreenProLine({
+    selectedCount: selectedMemberIds.length,
+    proEnabled,
+    weHaveProAccess,
+    weHaveActivePlan,
+  });
 
   const addMemberToSelection = (member: PubkeyType) => {
     dispatch(groupInfoActions.addSelectedGroupMember({ memberToAdd: member }));
@@ -124,8 +188,16 @@ export const OverlayClosedGroupV2 = () => {
       ToastUtils.pushToastError('pickClosedGroupMember', tr('groupCreateErrorNoMembers'));
       return;
     }
-    if (selectedMemberIds.length >= VALIDATION.CLOSED_GROUP_SIZE_LIMIT) {
-      ToastUtils.pushToastError('closedGroupMaxSize', tStripped('groupAddMemberMaximum'));
+    if (buttonState.kind === 'upgrade') {
+      showSessionCTA(CTAVariant.PRO_GROUP_ADMIN);
+      return;
+    }
+    if (buttonState.kind === 'proLoading') {
+      ToastUtils.pushCheckingProStatus();
+      return;
+    }
+    if (buttonState.kind === 'overLimit') {
+      // The button is disabled, but Enter in the name field still gets here.
       return;
     }
 
@@ -142,7 +214,10 @@ export const OverlayClosedGroupV2 = () => {
   useEscBlurThenHandlerLocal(goBack);
 
   const noContactsForClosedGroup = isEmpty(searchTerm) && contactsToInvite.length === 0;
-  const disableCreateButton = isCreatingGroup || (!selectedMemberIds.length && !groupName.length);
+  const disableCreateButton =
+    isCreatingGroup ||
+    (!selectedMemberIds.length && !groupName.length) ||
+    buttonState.kind === 'overLimit';
 
   const rowRenderer = ({ index, key, style }: ListRowProps) => {
     const memberPubkey = contactsToInvite[index];
@@ -216,11 +291,12 @@ export const OverlayClosedGroupV2 = () => {
             </span>
           </>
         )}
-
         <SessionSpinner $loading={isCreatingGroup} />
         <SpacerLG />
       </Flex>
 
+      {/* We are a member of the group we create, so it starts at 1. */}
+      <GroupMemberCapacity total={selectedMemberIds.length + 1} limit={memberLimit} />
       <SessionSearchInput searchType="create-group" />
 
       <StyledGroupMemberListContainer>
@@ -249,14 +325,27 @@ export const OverlayClosedGroupV2 = () => {
 
       <SpacerLG style={{ flexShrink: 0 }} />
       <Flex $container={true} width={'100%'} $flexDirection="column" $padding={'var(--margins-md)'}>
+        {proLine === 'description' ? (
+          <StyledCreateProGroupLine data-testid="create-pro-group-description">
+            {GroupMemberLimitCopy.proGroupCreateDescription}
+          </StyledCreateProGroupLine>
+        ) : null}
+        {proLine === 'hint' ? (
+          <StyledCreateProGroupLine data-testid="create-pro-group-hint">
+            {GroupMemberLimitCopy.proGroupCreateHint(
+              LIBSESSION_CONSTANTS.GROUP_MEMBER_LIMIT_STANDARD
+            )}
+          </StyledCreateProGroupLine>
+        ) : null}
         <SessionButton
-          text={tr('create')}
           disabled={disableCreateButton}
           onClick={onEnterPressed}
           dataTestId="create-group-button"
           buttonColor={SessionButtonColor.PrimaryDark}
           margin="auto 0 0" // just to keep that button at the bottom of the overlay (even with an empty list)
-        />
+        >
+          <CreateButtonContent state={buttonState} />
+        </SessionButton>
       </Flex>
       <SpacerLG />
     </StyledLeftPaneOverlay>

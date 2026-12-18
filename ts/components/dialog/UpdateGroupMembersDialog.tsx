@@ -40,6 +40,8 @@ import {
   WrapperModalWidth,
 } from '../SessionWrapperModal';
 import { getFeatureFlag } from '../../state/ducks/types/releasedFeaturesReduxTypes';
+import { useGroupMemberLimit } from '../../hooks/useGroupMemberLimit';
+import { GroupMemberCapacity } from '../group/GroupMemberCapacity';
 
 type Props = {
   conversationId: string;
@@ -138,6 +140,7 @@ export const UpdateGroupMembersDialog = (props: Props) => {
   const [alsoRemoveMessages, setAlsoRemoveMessages] = useState(false);
 
   const { addTo, removeFrom, uniqueValues: membersToRemove } = useSet<string>([]);
+  const memberLimit = useGroupMemberLimit(conversationId);
 
   const dispatch = getAppDispatch();
 
@@ -247,6 +250,9 @@ export const UpdateGroupMembersDialog = (props: Props) => {
             />
           </span>
         </>
+      ) : null}
+      {memberLimit ? (
+        <GroupMemberCapacity total={memberLimit.count} limit={memberLimit.limit} />
       ) : null}
       <SessionSearchInput searchType="manage-group-members" />
       <StyledContactListInModal>
