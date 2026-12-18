@@ -49,18 +49,12 @@ export class BlockedNumberController {
    */
   public static async unblockAll(users: Array<string>): Promise<void> {
     await this.load();
-    let changes = false;
-    users.forEach(user => {
-      const toUnblock = PubKey.cast(user);
+    const unblocked = users
+      .map(user => PubKey.cast(user).key)
+      .filter(key => this.blockedNumbers.delete(key));
 
-      if (this.blockedNumbers.has(toUnblock.key)) {
-        this.blockedNumbers.delete(toUnblock.key);
-        changes = true;
-      }
-    });
-
-    for (let index = 0; index < users.length; index++) {
-      const user = users[index];
+    for (let index = 0; index < unblocked.length; index++) {
+      const user = unblocked[index];
       try {
         // eslint-disable-next-line no-await-in-loop
         await Convo.commitConversationAndRefreshWrapper(user);
@@ -72,7 +66,7 @@ export class BlockedNumberController {
       }
     }
 
-    if (changes) {
+    if (unblocked.length) {
       await this.saveToDB(BLOCKED_NUMBERS_ID, this.blockedNumbers);
     }
   }
