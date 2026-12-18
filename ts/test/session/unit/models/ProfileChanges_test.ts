@@ -57,6 +57,7 @@ function dataMessageWithProfile(
 describe('Contact profile changes and avatar downloads', () => {
   let convo: ConversationModel;
   let addAvatarDownloadJob: Sinon.SinonStub;
+  let commit: Sinon.SinonStub;
 
   beforeEach(() => {
     TestUtils.stubWindowLog();
@@ -69,7 +70,7 @@ describe('Contact profile changes and avatar downloads', () => {
       displayNameInProfile: 'Alice',
       profileUpdatedSeconds: olderSeconds,
     } as any);
-    Sinon.stub(convo, 'commit').resolves();
+    commit = Sinon.stub(convo, 'commit').resolves();
   });
 
   afterEach(() => {
@@ -150,5 +151,37 @@ describe('Contact profile changes and avatar downloads', () => {
 
     expect(convo.getAvatarPointer()).to.eq(undefined);
     expect(addAvatarDownloadJob.callCount).to.eq(0);
+  });
+
+  it('does not save a contact whose profile without a picture is unchanged', async () => {
+    const entry = contactEntry(convo.id, profileSeconds, { url: null, key: null });
+    await applyContactsConfig(entry);
+    commit.resetHistory();
+
+    await applyContactsConfig(entry);
+
+    expect(commit.callCount).to.eq(0);
+  });
+
+  it('does not save a contact whose profile with a picture is unchanged', async () => {
+    const entry = contactEntry(convo.id, profileSeconds, { url: newPointer, key: newKey });
+    await applyContactsConfig(entry);
+    commit.resetHistory();
+    addAvatarDownloadJob.resetHistory();
+
+    await applyContactsConfig(entry);
+
+    expect(commit.callCount).to.eq(0);
+    expect(addAvatarDownloadJob.callCount).to.eq(0);
+  });
+
+  it('saves a newer profile timestamp even when the name and picture are unchanged', async () => {
+    await applyContactsConfig(contactEntry(convo.id, profileSeconds, { url: null, key: null }));
+    commit.resetHistory();
+
+    await applyContactsConfig(contactEntry(convo.id, profileSeconds + 1, { url: null, key: null }));
+
+    expect(convo.getProfileUpdatedSeconds()).to.eq(profileSeconds + 1);
+    expect(commit.callCount).to.eq(1);
   });
 });

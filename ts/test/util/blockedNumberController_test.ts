@@ -90,6 +90,28 @@ describe('BlockedNumberController', () => {
       expect(memoryDB.blocked).to.have.lengthOf(1);
       expect(memoryDB.blocked).to.include(another.key);
     });
+
+    it('refreshes only the conversations that were blocked', async () => {
+      const commit = Sinon.stub(Convo, 'commitConversationAndRefreshWrapper').resolves();
+      const blocked = TestUtils.generateFakePubKey();
+      const notBlocked = TestUtils.generateFakePubKey();
+      memoryDB.blocked = [blocked.key];
+
+      await BlockedNumberController.unblockAll([blocked.key, notBlocked.key]);
+
+      expect(commit.callCount).to.eq(1);
+      expect(commit.firstCall.args[0]).to.eq(blocked.key);
+    });
+
+    it('neither refreshes nor saves when unblocking a user that was not blocked', async () => {
+      const commit = Sinon.stub(Convo, 'commitConversationAndRefreshWrapper').resolves();
+      const notBlocked = TestUtils.generateFakePubKey();
+
+      await BlockedNumberController.setBlocked(notBlocked.key, false);
+
+      expect(commit.callCount).to.eq(0);
+      expect(memoryDB).to.not.have.property('blocked');
+    });
   });
 
   describe('isBlocked', () => {
