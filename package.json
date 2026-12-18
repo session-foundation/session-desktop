@@ -202,7 +202,6 @@
     "jsdom-global": "^3.0.2",
     "mini-css-extract-plugin": "^2.9.2",
     "mocha": "11.1.0",
-    "node-loader": "^2.1.0",
     "patch-package": "^7.0.2",
     "pino-pretty": "13.0.0",
     "prettier": "3.5.3",
@@ -359,7 +358,6 @@
       "node_modules/@signalapp/sqlcipher/prebuilds/${platform}-${arch}/*.node",
       "!node_modules/libsession_util_nodejs/libsession-util/*",
       "!node_modules/libsession_util_nodejs/src/*",
-      "ts/webworker/workers/node/libsession/*.node",
       "!dev-app-update.yml",
       "service-nodes-cache.json"
     ]
