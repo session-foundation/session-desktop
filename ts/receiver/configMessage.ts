@@ -418,7 +418,7 @@ async function handleContactsUpdate(result: IncomingUserResult) {
       let changes = false;
 
       // the display name set is handled in `updateProfileOfContact`
-      if (wrapperConvo.nickname !== contactConvo.getNickname()) {
+      if ((wrapperConvo.nickname || undefined) !== contactConvo.getNickname()) {
         await contactConvo.setNickname(wrapperConvo.nickname || null, false);
         changes = true;
       }

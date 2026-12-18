@@ -156,6 +156,9 @@ abstract class SessionProfileChanges {
     if (!this.shouldApplyChange(newProfileUpdatedAtSeconds, 'applyUpdateAtChanges')) {
       return { updatedAtChanged };
     }
+    if ((newProfileUpdatedAtSeconds ?? undefined) === this.convo.get('profileUpdatedSeconds')) {
+      return { updatedAtChanged };
+    }
 
     this.convo[privateSet]({
       profileUpdatedSeconds: newProfileUpdatedAtSeconds ?? undefined,
@@ -182,9 +185,8 @@ abstract class SessionProfileChanges {
         profileKey: undefined,
         fallbackAvatarInProfile: undefined,
       });
+      avatarChanged = true;
     }
-
-    avatarChanged = true;
 
     return { avatarChanged };
   }
@@ -227,8 +229,6 @@ abstract class SessionProfileChanges {
       this.convo[privateSetKey]('proExpiryTsMs', proExpiryTsMs);
       proDetailsChanged = true;
     }
-
-    proDetailsChanged = true;
 
     return { proDetailsChanged };
   }
@@ -397,8 +397,8 @@ export class SessionProfileResetAvatarPrivate extends SessionProfileChanges {
       this.proDetails,
       this.profileUpdatedAtSeconds
     );
-    if (avatarChanged || nameChanged || proDetailsChanged) {
-      this.applyUpdateAtChanges(this.profileUpdatedAtSeconds);
+    const { updatedAtChanged } = this.applyUpdateAtChanges(this.profileUpdatedAtSeconds);
+    if (avatarChanged || nameChanged || proDetailsChanged || updatedAtChanged) {
       await this.convo.commit();
     }
 
@@ -472,8 +472,14 @@ export class SessionProfileSetAvatarBeforeDownloadPrivate extends SessionProfile
       this.extraArgs.proDetails,
       this.profileUpdatedAtSeconds
     );
-    if (avatarNeedsDownload || avatarChanged || nameChanged || proDetailsChanged) {
-      this.applyUpdateAtChanges(this.profileUpdatedAtSeconds);
+    const { updatedAtChanged } = this.applyUpdateAtChanges(this.profileUpdatedAtSeconds);
+    if (
+      avatarNeedsDownload ||
+      avatarChanged ||
+      nameChanged ||
+      proDetailsChanged ||
+      updatedAtChanged
+    ) {
       await this.convo.commit();
     }
 
