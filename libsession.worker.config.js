@@ -13,11 +13,12 @@ module.exports = {
         use: 'ts-loader',
         exclude: /node_modules/,
       },
-      {
-        test: /\.node$/,
-        loader: 'node-loader',
-      },
     ],
+  },
+  // The addon must load from app.asar.unpacked, where it is signed: a copy bundled into
+  // app.asar is extracted to %TEMP% unsigned, and Smart App Control blocks it.
+  externals: {
+    libsession_util_nodejs: 'commonjs libsession_util_nodejs',
   },
   resolve: {
     extensions: ['.ts', '.js'],
