@@ -18,6 +18,7 @@ import { Storage } from '../../util/storage';
 import { NetworkTime } from '../../util/NetworkTime';
 import { clampTimeoutDelay, MAX_TIMEOUT_DELAY_MS } from '../../util/timer';
 import { DURATION } from '../../session/constants';
+import { sleepFor, TaskTimedOutError } from '../../session/utils/Promise';
 import {
   getCachedUserConfig,
   UserConfigWrapperActions,
@@ -1131,6 +1132,41 @@ export async function reconcileProProof(): Promise<void> {
   void requestAndApplyProof();
 }
 
+/** How long a status check that got no answer waits before its one retry. */
+const STATUS_NO_ANSWER_RETRY_DELAY_MS = 10 * DURATION.SECONDS;
+
+/**
+ * Fetches our Pro status, and tries once more after a short wait if the backend gave no answer.
+ *
+ * No answer means the onion transport gave up (no path, or every attempt failed, which includes an
+ * HTTP error status) or the request timed out. That is usually a transient network fault, and without
+ * this retry it costs the user the status until a later trigger: the startup gate allows one fetch per
+ * 24 hours, stamped on attempt. A response body is never retried, whether a `fail` or `error` response
+ * or one libsession could not parse, because asking again a few seconds later would get the same answer.
+ *
+ * The retry happens inside the fetch, so the fetch stays in flight and nothing settles the status or
+ * shows an error until the retry has finished.
+ */
+async function getProStatusRetryingOnceWithoutAnswer(
+  args: WithMasterPrivKeyHex
+): Promise<ProStatusResultType | null> {
+  try {
+    const response = await ProBackendAPI.getProStatus(args);
+    if (response) {
+      return response;
+    }
+  } catch (e) {
+    if (!(e instanceof TaskTimedOutError)) {
+      throw e;
+    }
+  }
+  window?.log?.warn(
+    `[proBackend] status check got no answer; retrying once in ${STATUS_NO_ANSWER_RETRY_DELAY_MS}ms`
+  );
+  await sleepFor(STATUS_NO_ANSWER_RETRY_DELAY_MS);
+  return ProBackendAPI.getProStatus(args);
+}
+
 const fetchGetProStatusFromProBackend = createAsyncThunk(
   'proBackendData/fetchGetProStatus',
   async (
@@ -1139,7 +1175,7 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
   ): Promise<ProBackendDataState['details']> => {
     return createProBackendFetchAsyncThunk({
       key: 'details',
-      getter: () => ProBackendAPI.getProStatus(args),
+      getter: () => getProStatusRetryingOnceWithoutAnswer(args),
       payloadCreator,
       callback: async state => {
         // A failed fetch keeps the previous response in `data` so the screens can still show the last
