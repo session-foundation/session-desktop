@@ -18,7 +18,7 @@ runs:
         restore-keys: ${{ runner.os }}-ccache-${{ inputs.cache_suffix }}-
 
     - name: Setup pnpm
-      uses: pnpm/action-setup@41ff72655975bd51cab0327fa583b6e92b6d3061 # v4
+      uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
 
     - name: Enable long paths (Windows Only)
       if: runner.os == 'Windows'
@@ -38,7 +38,7 @@ runs:
         cache-dependency-path: 'pnpm-lock.yaml'
 
     - name: Setup cache for .electron-gyp
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: ~/.electron-gyp
         key: electron-gyp-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache_suffix }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -47,7 +47,7 @@ runs:
           electron-gyp-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Setup cache for TypeScript build info
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: tsconfig.tsbuildinfo
         key: tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.json') }}
