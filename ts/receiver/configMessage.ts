@@ -67,6 +67,8 @@ import { ed25519Str } from '../session/utils/String';
 import { isErasedGroupStub } from './erasedGroupStub';
 
 type IncomingUserResult = {
+  /** false when the wrapper holds the same config as before the merge */
+  configChanged: boolean;
   needsPush: boolean;
   needsDump: boolean;
   publicKey: string;
@@ -149,6 +151,7 @@ async function mergeUserConfigsWithIncomingUpdates(
           variant
         );
       }
+      const activeHashesBefore = await UserGenericWrapperActions.activeHashes(variant);
       let hashesMerged: Array<string>;
       // Note: we cache the UserConfig fields, so on merge/init we need to call the methods directly, and not through
       // the GenericWrapperActions
@@ -199,6 +202,12 @@ async function mergeUserConfigsWithIncomingUpdates(
 
       mergedCount += hashesMerged.length;
 
+      const activeHashesAfter = await UserGenericWrapperActions.activeHashes(variant);
+      // A dirty wrapper has no active hashes, so an empty list never counts as unchanged.
+      const configChanged =
+        !activeHashesBefore.length ||
+        activeHashesBefore.length !== activeHashesAfter.length ||
+        !isEmpty(difference(activeHashesAfter, activeHashesBefore));
       const needsDump = await UserGenericWrapperActions.needsDump(variant);
       const needsPush = await UserGenericWrapperActions.needsPush(variant);
       const mergedTimestamps = sameVariant
@@ -214,6 +223,7 @@ async function mergeUserConfigsWithIncomingUpdates(
         await printDumpForDebug(`printDumpsForDebugging: after merge of ${variant}:`, variant);
       }
       const incomingConfResult: IncomingUserResult = {
+        configChanged,
         needsDump,
         needsPush,
         publicKey: us,
@@ -966,10 +976,10 @@ async function processUserMergingResults(results: Map<ConfigWrapperUser, Incomin
     try {
       const { namespace } = incomingResult;
       const startedAt = Date.now();
-      // libSession flags a dump on any state change, so a clean wrapper after a merge means it took
-      // in nothing new and the database already matches it. The handlers below walk every contact
-      // and conversation, which takes seconds on large accounts.
-      const skipHandlers = !incomingResult.needsDump;
+      // An unchanged config means the database already matches it. The handlers below walk every
+      // contact and conversation, which takes over a minute on an account with thousands of them.
+      // The dump flag can't tell: reassembling a multipart config already held sets it.
+      const skipHandlers = !incomingResult.configChanged;
       if (!skipHandlers) {
         switch (namespace) {
           case SnodeNamespaces.UserProfile:
