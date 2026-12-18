@@ -559,6 +559,11 @@ export function markProStatusConfirmedThisRun() {
   proStatusConfirmedThisRun = true;
 }
 
+/** Returns whether a Pro status has been confirmed in this run. */
+export function isProStatusConfirmedThisRun(): boolean {
+  return proStatusConfirmedThisRun;
+}
+
 /**
  * Whether any modal is open, including a CTA, a dialog or a Settings screen.
  *

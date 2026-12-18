@@ -27,6 +27,7 @@ import { ProRevocationCache } from '../../session/revocation_list/pro_revocation
 import { LibSessionUtil } from '../../session/utils/libsession/libsession_utils';
 import {
   handleTriggeredCTAs,
+  isProStatusConfirmedThisRun,
   markProStatusConfirmedThisRun,
   markProStatusSettledThisRun,
 } from '../../components/dialog/SessionCTA';
@@ -604,6 +605,44 @@ export async function applyMockedProStatusAtStartup(
   markProStatusSettledThisRun();
   firstFetchProStatusHappened = true;
   return true;
+}
+
+/**
+ * Decides the Pro expiry CTAs again from the status confirmed in this run and the current time, then
+ * shows one that is due.
+ *
+ * The decision is otherwise made only when a status fetch completes, and Desktop can stay open for days
+ * without one: the startup gate fetches at most once per 24 hours, and the expiry wakes fire only after
+ * the access expiry. An app left open as the Expiring window opens would therefore not offer that CTA
+ * until some later fetch. The windows are fixed instants given by the confirmed response, so comparing
+ * them with the current time needs no fetch. The mobile clients decide this way at every check.
+ *
+ * Only a status confirmed in this run is used, for the reason the CTA guard gives: a previous run's
+ * status may have been made false by a renewal since. The decision is skipped while a status fetch is in
+ * flight, because that fetch decides from a newer response, and redux still holds the older one until
+ * the fetch has finished.
+ *
+ * Running this repeatedly cannot show a CTA twice in one cycle: `handleExpiryCTAs` arms a mark only when
+ * its key is absent, and showing a CTA leaves `false` in the key rather than removing it.
+ */
+export async function showProExpiryCTAsDueNow(
+  dispatch: Parameters<typeof handleTriggeredCTAs>[0]
+): Promise<void> {
+  if (!getFeatureFlag('proAvailable')) {
+    return;
+  }
+  const details = window.inboxStore?.getState().proBackendData.details;
+  const response = details?.data;
+  if (isProStatusConfirmedThisRun() && response && !details.isFetching) {
+    // The mocks are applied as in the status fetch's callback, so that a mocked run decides the same way.
+    await handleExpiryCTAs(
+      mockedProExpiryMs() ?? response.expiryMs,
+      response.gracePeriodDurationMs,
+      proAutoRenewWithMock(response.autoRenewing),
+      proStatusWithMock(response.userStatus)
+    );
+  }
+  await handleTriggeredCTAs(dispatch, false);
 }
 
 let firstFetchProStatusHappened = false;

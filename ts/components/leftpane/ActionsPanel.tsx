@@ -61,7 +61,10 @@ import { useDebugKey } from '../../hooks/useDebugKey';
 import { UpdateProRevocationList } from '../../session/utils/job_runners/jobs/UpdateProRevocationListJob';
 import { getIsProAvailableMemo } from '../../hooks/useIsProAvailable';
 import { getIsAppFocused, useConversationListCollapsed } from '../../state/selectors/section';
-import { refreshProStatusOnStartupIfNeeded } from '../../state/ducks/proBackendData';
+import {
+  refreshProStatusOnStartupIfNeeded,
+  showProExpiryCTAsDueNow,
+} from '../../state/ducks/proBackendData';
 import { SettingsKey } from '../../data/settings-key';
 import { useKeyboardShortcut } from '../../hooks/useKeyboardShortcut';
 import { KbdShortcut } from '../../util/keyboardShortcuts';
@@ -133,11 +136,13 @@ function usePeriodicFetchRevocationList() {
 }
 
 /**
- * Re-evaluate the cold-launch Pro status gate whenever the app regains focus.
+ * Re-evaluate the Pro expiry CTAs and the cold-launch Pro status gate whenever the app regains focus.
  *
  * Desktop is left running for days, so "at launch" can be a long time ago. The expiring-soon CTA arms
  * seven days before the access expiry and nothing else fires before that window opens, so a subscriber
  * who crosses into it while the window sits in the background would not be warned until a cold start.
+ * The CTAs are decided again from this run's confirmed status and the current time, which covers a
+ * crossing inside the gate's interval without a fetch.
  *
  * Focus rather than `activate`: `activate` only fires on macOS and only re-shows the window, which
  * raises focus anyway, so focus is the event that covers every platform and every way back in.
@@ -153,16 +158,21 @@ function useProStatusGateOnAppFocus() {
   const proAvailable = getIsProAvailableMemo();
   const isAppFocused = useSelector(getIsAppFocused);
   const wasAppFocused = useRef(isAppFocused);
+  const dispatch = getAppDispatch();
 
   useEffect(() => {
     const regainedFocus = isAppFocused && !wasAppFocused.current;
     wasAppFocused.current = isAppFocused;
 
-    if (!proAvailable || proStatusMocked || !regainedFocus) {
+    if (!proAvailable || !regainedFocus) {
+      return;
+    }
+    void showProExpiryCTAsDueNow(dispatch);
+    if (proStatusMocked) {
       return;
     }
     void refreshProStatusOnStartupIfNeeded();
-  }, [isAppFocused, proAvailable, proStatusMocked]);
+  }, [isAppFocused, proAvailable, proStatusMocked, dispatch]);
 }
 
 function useKeyboardShortcutsModalKeyboardShortcut() {
