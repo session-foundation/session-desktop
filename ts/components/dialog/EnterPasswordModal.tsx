@@ -31,6 +31,12 @@ const showHideButtonDataTestIds = {
   show: 'reveal-password-input-toggle',
 } as const;
 
+const recoveryPasswordMinWords = 12;
+
+function looksLikeRecoveryPassword(input: string) {
+  return input.trim().split(/\s+/).length >= recoveryPasswordMinWords;
+}
+
 export const EnterPasswordModal = (props: EnterPasswordModalProps) => {
   const { setPasswordValid, onClickOk, onClickClose } = props;
   const title = tr('recoveryPasswordView');
@@ -55,7 +61,9 @@ export const EnterPasswordModal = (props: EnterPasswordModalProps) => {
       dispatch(updateEnterPasswordModal(null));
     } catch (e) {
       window.log.error('window.onTryPassword failed with', e);
-      setProvidedError(tr('passwordIncorrect'));
+      setProvidedError(
+        looksLikeRecoveryPassword(password) ? tr('enterPasswordTooltip') : tr('passwordIncorrect')
+      );
     }
   };
 
