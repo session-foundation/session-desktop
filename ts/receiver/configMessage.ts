@@ -22,6 +22,7 @@ import { getCurrentlySelectedConversationOutsideRedux } from '../state/selectors
 import { assertUnreachable, stringify, toFixedUint8ArrayOfLength } from '../types/sqlSharedTypes';
 import { BlockedNumberController } from '../util';
 import { Storage } from '../util/storage';
+import { sleepFor } from '../session/utils/Promise';
 // eslint-disable-next-line import/no-unresolved, import/extensions
 import { HexString } from '../node/hexStrings';
 import {
@@ -395,6 +396,13 @@ async function deleteContactsFromDB(contactsToRemove: Array<string>) {
   }
 }
 
+/** Lets the window paint and take input between batches of a loop over every conversation. */
+async function yieldToRendererEvery(index: number, batchSize = 50) {
+  if (index > 0 && index % batchSize === 0) {
+    await sleepFor(0);
+  }
+}
+
 async function handleContactsUpdate(result: IncomingUserResult) {
   const us = UserUtils.getOurPubKeyStrFromCache();
 
@@ -404,6 +412,7 @@ async function handleContactsUpdate(result: IncomingUserResult) {
 
   // create new contact conversation here, and update their state with what is part of the wrapper
   for (let index = 0; index < allContactsInWrapper.length; index++) {
+    await yieldToRendererEvery(index);
     const wrapperConvo = allContactsInWrapper[index];
 
     if (wrapperConvo.id === us) {
@@ -852,6 +861,7 @@ async function handleConvoInfoVolatileUpdate() {
           // Note: "Note to Self" comes here too
           const wrapper1o1s = await ConvoInfoVolatileWrapperActions.getAll1o1();
           for (let index = 0; index < wrapper1o1s.length; index++) {
+            await yieldToRendererEvery(index);
             const fromWrapper = wrapper1o1s[index];
 
             await applyConvoVolatileUpdateFromWrapper(
@@ -955,30 +965,40 @@ async function processUserMergingResults(results: Map<ConfigWrapperUser, Incomin
 
     try {
       const { namespace } = incomingResult;
-      switch (namespace) {
-        case SnodeNamespaces.UserProfile:
-          await handleUserProfileUpdate(incomingResult);
-          break;
-        case SnodeNamespaces.UserContacts:
-          await handleContactsUpdate(incomingResult);
-          break;
-        case SnodeNamespaces.UserGroups:
-          await handleUserGroupsUpdate(incomingResult);
-          break;
-        case SnodeNamespaces.ConvoInfoVolatile:
-          await handleConvoInfoVolatileUpdate();
-          break;
-        default:
-          try {
-            // we catch errors here because an old client knowing about a new type of config coming from the network should not just crash
-            assertUnreachable(
-              namespace,
-              `processUserMergingResults unsupported namespace: "${namespace}"`
-            );
-          } catch (e) {
-            window.log.warn('assertUnreachable failed', e.message);
-          }
+      const startedAt = Date.now();
+      // libSession flags a dump on any state change, so a clean wrapper after a merge means it took
+      // in nothing new and the database already matches it. The handlers below walk every contact
+      // and conversation, which takes seconds on large accounts.
+      const skipHandlers = !incomingResult.needsDump;
+      if (!skipHandlers) {
+        switch (namespace) {
+          case SnodeNamespaces.UserProfile:
+            await handleUserProfileUpdate(incomingResult);
+            break;
+          case SnodeNamespaces.UserContacts:
+            await handleContactsUpdate(incomingResult);
+            break;
+          case SnodeNamespaces.UserGroups:
+            await handleUserGroupsUpdate(incomingResult);
+            break;
+          case SnodeNamespaces.ConvoInfoVolatile:
+            await handleConvoInfoVolatileUpdate();
+            break;
+          default:
+            try {
+              // we catch errors here because an old client knowing about a new type of config coming from the network should not just crash
+              assertUnreachable(
+                namespace,
+                `processUserMergingResults unsupported namespace: "${namespace}"`
+              );
+            } catch (e) {
+              window.log.warn('assertUnreachable failed', e.message);
+            }
+        }
       }
+      window.log.info(
+        `processUserMergingResults: namespace ${namespace} ${skipHandlers ? 'unchanged, handlers skipped' : 'handled'} in ${Date.now() - startedAt}ms`
+      );
       const variant = LibSessionUtil.userNamespaceToVariant(namespace);
       try {
         await updateLibsessionLatestProcessedUserTimestamp(
