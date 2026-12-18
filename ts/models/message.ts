@@ -1266,7 +1266,8 @@ export class MessageModel extends Model<MessageAttributes> {
         conversation.id,
         sentTimestamp,
         expireUpdate,
-        proMessage as SignalService.ProMessage | null
+        proMessage as SignalService.ProMessage | null,
+        conversation.isMe() ? await UserUtils.getOurProfile() : null
       );
 
       if (syncMessage) {

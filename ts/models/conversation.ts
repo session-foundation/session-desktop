@@ -2466,12 +2466,13 @@ export class ConversationModel extends Model<ConversationAttributes> {
     }
 
     const sogsVisibleMessage = new OpenGroupVisibleMessage(messageParams);
-    const proRotatingPrivateKey = await UserUtils.getProRotatingPrivateKeyHex();
+    const plaintext = sogsVisibleMessage.plainTextBuffer();
+    const proRotatingPrivateKey = await UserUtils.getProRotatingPrivateKeyHexForContent(plaintext);
 
     const { encryptedData } = await MultiEncryptWrapperActions.encryptForCommunityInbox([
       {
         communityPubkey: roomInfo.serverPublicKey,
-        plaintext: sogsVisibleMessage.plainTextBuffer(),
+        plaintext,
         senderEd25519Seed: await UserUtils.getUserEd25519Seed(),
         recipientPubkey: this.id,
         sentTimestampMs: messageParams.createAtNetworkTimestamp,

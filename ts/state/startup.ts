@@ -227,6 +227,10 @@ export const doAppStartUp = async () => {
     // relaunch has to be able to notice a renewal is due even on a launch that skips the status fetch —
     // the loop is otherwise only ever kicked by that fetch.
     void reconcileProProof();
+    // Checks our own proof against the stored revocation list, so a listing that arrived before this
+    // launch is acted on without waiting for the next poll. Placed here, after the swarm is ready,
+    // because a listed proof may need a replacement requested from the backend.
+    void UpdateProRevocationList.handleOwnProofOnRevocationList();
     if (window.inboxStore) {
       const delayedTimeout = getDataFeatureFlag('useLocalDevNet') && isTestIntegration() ? 2000 : 0;
       /**
@@ -242,9 +246,11 @@ export const doAppStartUp = async () => {
         }
       });
     }
-    // we want to (try) to fetch from the revocation server before we process
-    // incoming messages, as some might have a pro proof that has been revoked
-    await UpdateProRevocationList.runOnStartup();
+    // The revocation list fetch is not awaited, so a slow or unreachable Pro backend cannot hold back
+    // message polling. Until the fetch lands, incoming proofs are checked against the stored list, which
+    // was loaded before startup. A proof revoked since that list was stored can therefore still grant Pro
+    // features to messages received in that interval.
+    void UpdateProRevocationList.runOnStartup();
     void getSwarmPollingInstance().start();
     // trigger a sync message if needed for our other devices
     void triggerSyncIfNeeded();

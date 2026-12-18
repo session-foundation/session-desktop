@@ -18,6 +18,9 @@ import {
 } from '../../webworker/workers/browser/libsession/libsession_worker_userconfig_interface';
 import { NetworkTime } from '../../util/NetworkTime';
 import { currentUserProofIsValid } from './ProAccess';
+import { SignalService } from '../../protobuf';
+import { DURATION } from '../constants';
+import { longOrNumberToNumber } from '../../types/long/longOrNumberToNumber';
 
 export type HexKeyPair = {
   pubKey: string;
@@ -181,7 +184,7 @@ export async function getOutgoingProMessageDetails({
  */
 export async function getProMasterKeyHex() {
   const item = await Data.getItemById(SettingsKey.proMasterKeyHex);
-  if (!item?.value && isString(item?.value) && item.value.length) {
+  if (isString(item?.value) && item.value.length) {
     return item.value;
   }
   const seedHex = to_hex(await UserUtils.getUserEd25519Seed());
@@ -213,15 +216,86 @@ export async function deriveCurrentProRotatingKey() {
 }
 
 /**
- * The rotating private key (hex) that the current persisted proof authorizes — used to sign Pro
- * messages. Falls back to the deterministic key for the current period when there is no persisted
- * proof yet.
+ * Returns the rotating private key (hex) that the current persisted proof authorizes, used to sign Pro
+ * messages, or null when no proof is stored.
+ *
+ * Without a proof there is nothing for a recipient to check a signature against, so a message is sent
+ * unsigned rather than signed with a key no proof vouches for.
  */
-export async function getProRotatingPrivateKeyHex() {
-  const proConfig = getCachedUserConfig().proConfig;
-  if (proConfig?.rotatingPrivKeyHex) {
-    return proConfig.rotatingPrivKeyHex;
+export async function getProRotatingPrivateKeyHex(): Promise<string | null> {
+  return getCachedUserConfig().proConfig?.rotatingPrivKeyHex || null;
+}
+
+/**
+ * The length of the period that libsession derives one rotating key for. Periods are counted from the
+ * Unix epoch, so stepping back by this much always lands in the previous period.
+ */
+const PRO_ROTATING_KEY_PERIOD_MS = DURATION.WEEKS;
+
+/**
+ * The number of periods before a message's own period that are searched for the key its proof names.
+ * Five periods (35 days) is longer than a proof lives, so the period the proof was requested in is
+ * always among them.
+ */
+const PRO_ROTATING_KEY_EARLIER_PERIODS_SEARCHED = 5;
+
+/**
+ * Returns the rotating private key (hex) whose public key is `rotatingPubkeyHex`, derived again from
+ * the Pro master key, or null when no period from the one holding `sigTimestampMs` back to
+ * `PRO_ROTATING_KEY_EARLIER_PERIODS_SEARCHED` periods earlier yields it.
+ */
+async function deriveProRotatingPrivateKeyHexForPubkey({
+  rotatingPubkeyHex,
+  sigTimestampMs,
+}: {
+  rotatingPubkeyHex: string;
+  sigTimestampMs: number;
+}): Promise<string | null> {
+  const proMasterKeyHex = await getProMasterKeyHex();
+  for (let period = 0; period <= PRO_ROTATING_KEY_EARLIER_PERIODS_SEARCHED; period++) {
+    // eslint-disable-next-line no-await-in-loop
+    const { rotatingPrivKeyHex } = await UserConfigWrapperActions.deriveProRotatingKey({
+      proMasterKeyHex,
+      nowMs: sigTimestampMs - period * PRO_ROTATING_KEY_PERIOD_MS,
+    });
+    // libsodium's ed25519 secret key is the seed followed by the public key.
+    if (rotatingPrivKeyHex.slice(64) === rotatingPubkeyHex) {
+      return rotatingPrivKeyHex;
+    }
   }
-  const { rotatingPrivKeyHex } = await deriveCurrentProRotatingKey();
-  return rotatingPrivKeyHex;
+  return null;
+}
+
+/**
+ * Returns the rotating private key (hex) to sign an outgoing message with, or null when the message
+ * should go unsigned.
+ *
+ * `plaintext` must be the encoded `Content` that is about to be encrypted. A message is signed only when
+ * it carries a Pro proof, because the signature means nothing to a recipient without the proof to check
+ * it against. The decision is read from the bytes, rather than from the message object, because a 1:1
+ * message that is retried from the pending cache only has its bytes.
+ *
+ * The key must be the one the proof in the bytes names, which is not always the stored proof's key. A
+ * message is encoded once, with the proof stored at that time, and a resend from the pending cache can
+ * happen after that proof was renewed in a later period, or was revoked or cleared. Recipients judge the
+ * proof at the message's `sigTimestamp`, so a resend keeps the Pro features it was composed with as long
+ * as it is signed with the matching key. That key is derived again from the master key.
+ */
+export async function getProRotatingPrivateKeyHexForContent(
+  plaintext: Uint8Array
+): Promise<string | null> {
+  const content = SignalService.Content.decode(plaintext);
+  const proof = content.proMessage?.proof;
+  if (!proof) {
+    return null;
+  }
+  const rotatingPubkeyHex = to_hex(proof.rotatingPublicKey ?? new Uint8Array());
+  if (getCachedUserConfig().proConfig?.proProof?.rotatingPubkeyHex === rotatingPubkeyHex) {
+    return getProRotatingPrivateKeyHex();
+  }
+  const sigTimestampMs = content.sigTimestamp ? longOrNumberToNumber(content.sigTimestamp) : 0;
+  if (!rotatingPubkeyHex || !sigTimestampMs) {
+    return null;
+  }
+  return deriveProRotatingPrivateKeyHexForPubkey({ rotatingPubkeyHex, sigTimestampMs });
 }

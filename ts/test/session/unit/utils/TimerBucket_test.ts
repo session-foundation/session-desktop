@@ -1,5 +1,10 @@
 import { expect } from 'chai';
-import { getIncrement, getTimerBucketIcon } from '../../../../util/timer';
+import {
+  clampTimeoutDelay,
+  getIncrement,
+  getTimerBucketIcon,
+  MAX_TIMEOUT_DELAY_MS,
+} from '../../../../util/timer';
 
 describe('getIncrement', () => {
   describe('negative length', () => {
@@ -168,5 +173,21 @@ describe('getTimerBucketIcon', () => {
         'should have return timer60'
       );
     });
+  });
+});
+
+describe('clampTimeoutDelay', () => {
+  it('raises a negative delay to zero', () => {
+    expect(clampTimeoutDelay(-5000)).to.be.equal(0);
+  });
+
+  it('keeps a delay that setTimeout can honour', () => {
+    expect(clampTimeoutDelay(60000)).to.be.equal(60000);
+    expect(clampTimeoutDelay(MAX_TIMEOUT_DELAY_MS)).to.be.equal(MAX_TIMEOUT_DELAY_MS);
+  });
+
+  it('cuts a delay past the signed 32-bit ceiling to the ceiling', () => {
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    expect(clampTimeoutDelay(thirtyDaysMs)).to.be.equal(2 ** 31 - 1);
   });
 });

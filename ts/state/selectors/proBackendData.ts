@@ -133,6 +133,12 @@ type ProAccessDetailsSourceData = {
 type ProAccessDetails = {
   currentStatus: ProStatus;
   autoRenew: boolean;
+  /**
+   * The auto-renewing flag from synced config. Unlike `autoRenew`, it does not wait for a response and
+   * has no default of `true`, so it is right before the first response of a run and after a failed one.
+   * A response writes the flag to config, so the two agree once one has landed.
+   */
+  autoRenewFromConfig: boolean;
   inGracePeriod: boolean;
   isProcessingRefund: boolean;
   variant: ProAccessVariant;
@@ -192,10 +198,12 @@ export type ProcessedProStatus = {
  */
 function displayStatusSeedFromLocalState(): ProStatus {
   let proAccessExpiry: number | null = null;
+  let proGracePeriodMs = 0;
   let proofExpiryMs: number | null = null;
   try {
     const cached = getCachedUserConfig();
     proAccessExpiry = cached.proAccessExpiry ?? null;
+    proGracePeriodMs = cached.proGracePeriod ?? 0;
     proofExpiryMs = cached.proConfig?.proProof.expiryMs ?? null;
   } catch {
     // user config not initialised yet (e.g. pre-login): nothing to place on a timeline.
@@ -206,11 +214,12 @@ function displayStatusSeedFromLocalState(): ProStatus {
   // never was at any single moment.
   const now = NetworkTime.now();
 
-  // E is the PAYMENT-DUE instant, not the end of coverage — that runs to E + G, and G only ever
-  // arrives on a response. Being past E therefore means "renewal due", not "lapsed", which is why this
-  // seeds a status and leaves the dates to the fetch that follows.
+  // E is the PAYMENT-DUE instant, not the end of coverage. Coverage runs to E + G, and the backend
+  // reports Active until then, so an account inside the grace window `[E, E + G)` is still active
+  // here. G is synced beside E and is 0 when the subscription is not auto-renewing, which makes coverage
+  // end at E for those accounts.
   if (proAccessExpiry) {
-    return now < proAccessExpiry ? ProStatus.Active : ProStatus.Expired;
+    return now < proAccessExpiry + proGracePeriodMs ? ProStatus.Active : ProStatus.Expired;
   }
 
   // The proof's EXPIRY alone, deliberately — not whether it is usable. Revocation withdraws what this
@@ -255,27 +264,25 @@ function processProBackendData({
 
   const latestAccess = data?.latestPayment ?? undefined;
 
-  // The persisted response is read for the PLAN and the PROVIDER and for NOTHING ELSE. Those two alone
-  // come from `latest_payment` and have no config or proof equivalent, so without this exception they
-  // would read "N/A" on every cold launch until a fetch returned. Everything else here — the status,
-  // the dates, the refund window — either has a local source that can be re-evaluated or must wait for
-  // a response: a stored response is a snapshot of what the backend said once, not evidence about now.
-  // Note in particular that `platformRefundExpiryTsMs` below reads `latestAccess`, never this.
-  const storedPlanAndProvider = data ? undefined : getProStatusFromStorage()?.latestPayment;
+  // The persisted response is read for the PLAN, the PROVIDER and the REFUND WINDOW of its latest
+  // payment, and for nothing else. These come only from `latest_payment` and have no config or proof
+  // equivalent, so without the stored copy they would be unknown on every cold launch until a fetch
+  // returned. The plan and the provider describe that payment, and the refund window is a fixed
+  // deadline set when it was made, so comparing the stored deadline with now is still right. If a newer
+  // payment has been made since, its window ends later, so the stored one can only show the window
+  // closed early, never open late. Everything else here (the status and the dates) has a local source
+  // that is re-evaluated, or waits for a response, because a stored response is a snapshot of what the
+  // backend said once, not evidence about now.
+  const storedPayment = data ? undefined : getProStatusFromStorage()?.latestPayment;
+  const payment = latestAccess ?? storedPayment;
 
   const provider =
-    mockPlatform ??
-    latestAccess?.paymentProvider ??
-    storedPlanAndProvider?.paymentProvider ??
-    defaultProAccessDetailsSourceData.provider;
+    mockPlatform ?? payment?.paymentProvider ?? defaultProAccessDetailsSourceData.provider;
   const variant = mockVariant ?? defaultProAccessDetailsSourceData.variant;
   // Real data carries a parsed {planCount, planUnit}; the mock still uses a legacy variant slug.
   const variantString = mockVariant
     ? proAccessVariantToString(mockVariant)
-    : planPeriodToString(
-        latestAccess?.planCount ?? storedPlanAndProvider?.planCount,
-        latestAccess?.planUnit ?? storedPlanAndProvider?.planUnit
-      );
+    : planPeriodToString(payment?.planCount, payment?.planUnit);
   // The payment decides this unless a mock says otherwise. The mock used to be a boolean whose unset
   // state read as "window open", which short-circuited the comparison below in every build — so a
   // release client never consulted `platformRefundExpiryTsMs` at all, and every subscriber was routed to
@@ -283,7 +290,7 @@ function processProBackendData({
   // wins. No payment means no window, which is `defaultProAccessDetailsSourceData` too.
   const isPlatformRefundAvailable = mockRefundWindow
     ? mockRefundWindow === MockProPlatformRefundWindowOptions.Open
-    : !!latestAccess?.platformRefundExpiryTsMs && now < latestAccess.platformRefundExpiryTsMs;
+    : !!payment?.platformRefundExpiryTsMs && now < payment.platformRefundExpiryTsMs;
 
   const autoRenew = proAutoRenewWithMock(
     data?.autoRenewing ?? defaultProAccessDetailsSourceData.autoRenew
@@ -322,18 +329,28 @@ function processProBackendData({
   // Refund-requested is now a synced config flag (UserProfile key R), not a backend response field.
   // Read it from the cached user config; libsession applies the 1-week read gate.
   let refundRequested: number | null = null;
+  let autoRenewingInConfig = false;
   try {
-    refundRequested = getCachedUserConfig().refundRequested;
+    const cached = getCachedUserConfig();
+    refundRequested = cached.refundRequested;
+    autoRenewingInConfig = cached.proAutoRenewing;
   } catch {
-    // cached user config not initialised yet (e.g. pre-login): treat as no refund in progress
+    // cached user config not initialised yet (e.g. pre-login): treat as no refund in progress and not
+    // auto-renewing
   }
-  const isProcessingRefund = !!refundRequested;
+  // Only Apple's refund sheet sets the flag, and it is one flag per account rather than per payment. So
+  // it describes an App Store payment, and is honoured only while the latest payment is one, or while no
+  // payment is known yet. Once a later Google plan or grant is the latest payment, a flag left from an
+  // earlier Apple refund would otherwise show "Refund Requested" for a store that has no refund pending.
+  const isProcessingRefund =
+    !!refundRequested && (!provider || provider === ProPaymentProvider.AppStore);
 
   return {
     data: {
       currentStatus:
         data?.userStatus ?? seededStatus ?? defaultProAccessDetailsSourceData.currentStatus,
       autoRenew,
+      autoRenewFromConfig: proAutoRenewWithMock(autoRenewingInConfig),
       inGracePeriod,
       isProcessingRefund,
       variant,
@@ -417,7 +434,7 @@ export function useProBackendRefetch() {
   };
 
   const refetch = (args: WithCallerContext & WithImmediate = {}) => {
-    if (details.isError || mockFail) {
+    if (mockFail) {
       void mockRefetchFail();
       return;
     }

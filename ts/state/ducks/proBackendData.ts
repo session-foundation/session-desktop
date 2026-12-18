@@ -16,16 +16,20 @@ import { ProStatusResultType } from '../../session/apis/pro_backend_api/schemas'
 import { proErrorMessage } from '../../session/apis/pro_backend_api/proErrorMessage';
 import { Storage } from '../../util/storage';
 import { NetworkTime } from '../../util/NetworkTime';
+import { clampTimeoutDelay, MAX_TIMEOUT_DELAY_MS } from '../../util/timer';
 import { DURATION } from '../../session/constants';
 import {
   getCachedUserConfig,
   UserConfigWrapperActions,
 } from '../../webworker/workers/browser/libsession/libsession_worker_userconfig_interface';
 import { ConvoHub } from '../../session/conversations';
+import { ProRevocationCache } from '../../session/revocation_list/pro_revocation_list';
 import { LibSessionUtil } from '../../session/utils/libsession/libsession_utils';
 import {
   handleTriggeredCTAs,
+  isProStatusConfirmedThisRun,
   markProStatusConfirmedThisRun,
+  markProStatusSettledThisRun,
 } from '../../components/dialog/SessionCTA';
 
 type RequestState<D = unknown> = {
@@ -151,8 +155,7 @@ async function createProBackendFetchAsyncThunk<K extends keyof ProBackendDataPay
 
     const response = await getter();
     if (!response) {
-      // null == transport failure (or a non-200 the glue swallowed); the selector falls back to the
-      // last details persisted in storage, so surfacing this as a hard error is fine.
+      // null == transport failure (or a non-200 the glue swallowed).
       throw new Error('Data fetch failed');
     }
 
@@ -179,14 +182,17 @@ async function createProBackendFetchAsyncThunk<K extends keyof ProBackendDataPay
     };
   } catch (e) {
     window?.log?.error(e);
+    // A failed fetch keeps the last known-good status and the time it was confirmed, as an error
+    // response does above. Resetting `lastFetchedMs` to 0 would also read as "never fetched this
+    // process", which exempts every later trigger from the status floor for the rest of an outage.
     result = {
-      data: null,
+      data: initialState.data,
       error: e.message,
       isError: true,
       isFetching: false,
       isLoading: false,
       isEnabled: true,
-      lastFetchedMs: 0,
+      lastFetchedMs: initialState.lastFetchedMs,
     };
   }
 
@@ -272,20 +278,34 @@ export async function persistProConfigWrite(): Promise<void> {
   }
 }
 
+/**
+ * Applies one generate_pro_proof answer and returns true when the request failed transiently, which means
+ * a later retry may succeed. That is the case when there was no response, when the backend answered
+ * `rate_limited`, or when it sent an error code this client does not recognise.
+ */
 async function applyProofOutcome(
   response: Awaited<ReturnType<typeof ProBackendAPI.generateProProof>>,
   rotatingSeedHex: string
-): Promise<void> {
+): Promise<boolean> {
   if (!response) {
     // network/transient: nothing to write
-    return;
+    return true;
   }
   if (response.status === 'ok') {
+    resetRateLimitedBackoff();
     const proProof = response.proof;
     const current = getCachedUserConfig().proConfig?.proProof;
-    // Upgrade guard: only replace the proof if it extends coverage (monotonic merge; same-period
-    // races round to the same expiry → byte-identical → no-op).
-    if (!current || proProof.expiryMs > current.expiryMs) {
+    // A proof whose revocation tag is on the revocation list is replaced by any proof that is not, even
+    // one that expires sooner. Coverage that fell is exactly what makes the backend revoke and reissue,
+    // so the replacement's expiry can be earlier than the revoked proof's, and refusing it would leave
+    // this device with nothing usable once the revocation takes effect.
+    const replacesListedProof =
+      !!current &&
+      ProRevocationCache.isB64HashListed(current.revocationTagB64) &&
+      !ProRevocationCache.isB64HashListed(proProof.revocationTagB64);
+    // Upgrade guard: otherwise only replace the proof if it extends coverage (monotonic merge;
+    // same-period races round to the same expiry → byte-identical → no-op).
+    if (!current || proProof.expiryMs > current.expiryMs || replacesListedProof) {
       const { proConfig, proAccessExpiry, proProfileBitset } = getCachedUserConfig();
       // First-ever proof: enable the pro badge feature.
       if (!proConfig && !proAccessExpiry && !proProfileBitset) {
@@ -314,9 +334,10 @@ async function applyProofOutcome(
     await writeProAutoRenewingToConfig(response.accountAutoRenewing);
     await UserConfigWrapperActions.setProGracePeriod(response.accountGracePeriodMs);
     await persistProConfigWrite();
-    return;
+    return false;
   }
   // Non-ok: the machine slug (error_code) decides.
+  let failedTransiently = false;
   switch (response.errorCode) {
     case 'subscription_expired':
       // Lapsed, so not entitled. The three account values this response carries are recorded rather
@@ -371,7 +392,17 @@ async function applyProofOutcome(
         );
       }
       break;
-    case 'revoked':
+    case 'revoked': {
+      // A proof whose revocation is listed but not yet effective is kept until the effective time, so
+      // that a refusal to replace it costs no Pro before the backend means it to.
+      // handleOwnProofOnRevocationList arms a wake for that instant and clears the proof then.
+      const currentTag = getCachedUserConfig().proConfig?.proProof.revocationTagB64;
+      if (currentTag && ProRevocationCache.pendingRevocationMsForB64Hash(currentTag) !== null) {
+        window?.log?.info(
+          '[proProof] proof refused while ours is listed for revocation; keeping it until the revocation takes effect'
+        );
+        break;
+      }
       // Revocation kills even an unexpired proof, bypassing the downgrade guard. It says the proof is
       // void; it says nothing about the subscription. A revocation with `revoke_payments` false is a
       // rotation — the account stays paid and re-provable — and locally that is indistinguishable from
@@ -390,13 +421,25 @@ async function applyProofOutcome(
         proBackendDataActions.refreshGetProStatusFromProBackend({ immediate: true }) as any
       );
       break;
+    }
+    case 'rate_limited':
+      // The backend has issued this account too many proofs in its current window. The entitlement is
+      // intact, so the current proof is kept, and requests wait out a growing backoff instead of
+      // retrying at the usual spacing.
+      window?.log?.warn(
+        `[proProof] proof request rate limited; retrying in ${recordRateLimitedRefusal() / DURATION.SECONDS}s`
+      );
+      failedTransiently = true;
+      break;
     default:
       // Unrecognized error_code: fail closed, non-destructively — treat as transient (no write/clear).
       window?.log?.warn(
         `[proProof] unrecognized generate_pro_proof error_code: ${response.errorCode}`
       );
+      failedTransiently = true;
       break;
   }
+  return failedTransiently;
 }
 
 async function handleClearProProof() {
@@ -460,6 +503,15 @@ async function handleExpiryCTAs(
   // Removing the key, rather than setting it false, is what ends the cycle: it is the only path back to
   // "never armed", so a subsequent lapse can raise the CTA again.
   if (status === ProStatus.Active && proExpiredCTA) {
+    await Storage.remove(SettingsKey.proExpiredCTA);
+  }
+
+  // Once the Expired window has closed, the CTA for this lapse can no longer be armed or shown, so the
+  // latch is dropped. This is what stops a lapsed account fetching its status: an expired response
+  // clears the access expiry from config unless a valid proof is still held, which leaves the startup
+  // gate no date to bound it by, and it then fetches for as long as the latch exists. An account that
+  // subscribes and lapses again arms a new window.
+  if (now >= expiredCTADeadlineMs && proExpiredCTA) {
     await Storage.remove(SettingsKey.proExpiredCTA);
   }
 
@@ -550,8 +602,47 @@ export async function applyMockedProStatusAtStartup(
   // the network produced it.
   markProStatusConfirmedThisRun();
   void handleTriggeredCTAs(dispatch, false);
+  markProStatusSettledThisRun();
   firstFetchProStatusHappened = true;
   return true;
+}
+
+/**
+ * Decides the Pro expiry CTAs again from the status confirmed in this run and the current time, then
+ * shows one that is due.
+ *
+ * The decision is otherwise made only when a status fetch completes, and Desktop can stay open for days
+ * without one: the startup gate fetches at most once per 24 hours, and the expiry wakes fire only after
+ * the access expiry. An app left open as the Expiring window opens would therefore not offer that CTA
+ * until some later fetch. The windows are fixed instants given by the confirmed response, so comparing
+ * them with the current time needs no fetch. The mobile clients decide this way at every check.
+ *
+ * Only a status confirmed in this run is used, for the reason the CTA guard gives: a previous run's
+ * status may have been made false by a renewal since. The decision is skipped while a status fetch is in
+ * flight, because that fetch decides from a newer response, and redux still holds the older one until
+ * the fetch has finished.
+ *
+ * Running this repeatedly cannot show a CTA twice in one cycle: `handleExpiryCTAs` arms a mark only when
+ * its key is absent, and showing a CTA leaves `false` in the key rather than removing it.
+ */
+export async function showProExpiryCTAsDueNow(
+  dispatch: Parameters<typeof handleTriggeredCTAs>[0]
+): Promise<void> {
+  if (!getFeatureFlag('proAvailable')) {
+    return;
+  }
+  const details = window.inboxStore?.getState().proBackendData.details;
+  const response = details?.data;
+  if (isProStatusConfirmedThisRun() && response && !details.isFetching) {
+    // The mocks are applied as in the status fetch's callback, so that a mocked run decides the same way.
+    await handleExpiryCTAs(
+      mockedProExpiryMs() ?? response.expiryMs,
+      response.gracePeriodDurationMs,
+      proAutoRenewWithMock(response.autoRenewing),
+      proStatusWithMock(response.userStatus)
+    );
+  }
+  await handleTriggeredCTAs(dispatch, false);
 }
 
 let firstFetchProStatusHappened = false;
@@ -634,13 +725,20 @@ export async function scheduleUserExpiryStatusWake(): Promise<void> {
       // thing that decides whether a cold start may fetch at all.
       return;
     }
+    // A paid-through date can sit further out than `setTimeout` can wait. A timer armed at the ceiling
+    // fires early, so it re-derives both instants from config instead of fetching.
+    const firesEarly = delayMs > MAX_TIMEOUT_DELAY_MS;
     userExpiryWakeIds.push(
       setTimeout(() => {
+        if (firesEarly) {
+          void scheduleUserExpiryStatusWake();
+          return;
+        }
         // Floored, like every other routine trigger — a nudge, not a "go right now".
         window.inboxStore?.dispatch(
           proBackendDataActions.refreshGetProStatusFromProBackend({}) as any
         );
-      }, delayMs)
+      }, clampTimeoutDelay(delayMs))
     );
   });
 }
@@ -712,7 +810,8 @@ async function coldStartShouldFetchProStatus(): Promise<boolean> {
     // No expiry in config: Pro was never held, or an outcome that ended entitlement cleared it. There is
     // no window left to compute — every bound below is derived from the access expiry — so the only thing that can still
     // want a fetch is an Expired CTA already latched by an earlier fetch. It gates on a status confirmed in
-    // *this* process, so without a fetch here it can never be shown and the flag would sit set forever.
+    // *this* process, so without a fetch here it can never be shown. The latch is bounded by the response
+    // instead: handleExpiryCTAs drops it once the Expired window has closed, which ends these fetches.
     const latchedExpiredCTA = Storage.get(SettingsKey.proExpiredCTA);
     return logGateDecision(
       !isUndefined(latchedExpiredCTA),
@@ -790,6 +889,11 @@ async function writeProAutoRenewingToConfig(autoRenewing: boolean): Promise<void
 }
 
 /**
+ * Whether a status fetch started by the startup gate has not reported back yet.
+ */
+let startupGateFetchPending = false;
+
+/**
  * The gated cold-start status refresh (trigger #1). Arms #6 for this session whether or not the gate
  * allows the fetch.
  */
@@ -802,8 +906,14 @@ export async function refreshProStatusOnStartupIfNeeded(): Promise<void> {
   void scheduleUserExpiryStatusWake();
 
   if (!(await coldStartShouldFetchProStatus())) {
+    // A fetch this gate started earlier in the run, on regaining focus, can still be in flight, and its
+    // response is what settles the status then.
+    if (!startupGateFetchPending) {
+      markProStatusSettledThisRun();
+    }
     return;
   }
+  startupGateFetchPending = true;
   await Storage.put(SettingsKey.proStatusLastStartupFetchMs, NetworkTime.now());
   // Not `immediate`: on a cold start nothing has been fetched this run, so the floor is only in play
   // if a previous run fetched within the last minute — in which case dropping it is correct.
@@ -819,25 +929,181 @@ let reconcileWakeId: ReturnType<typeof setTimeout> | null = null;
 let lastProofRequestAt = -Infinity;
 let darkAttempt = 0;
 
+/**
+ * The waits after successive `rate_limited` refusals of a proof request. The last one repeats.
+ *
+ * The backoff is kept in memory only, so a restart begins again at the first step. A client can then
+ * never end up in a state where it stops asking for a proof.
+ */
+const RATE_LIMITED_RETRY_MS = [60, 60, 300, 600, 3600].map(seconds => seconds * DURATION.SECONDS);
+let rateLimitedRefusals = 0;
+let rateLimitedRetryAtMs = -Infinity;
+
+/**
+ * Returns how long to wait before the next proof request after `refusals` consecutive `rate_limited`
+ * answers.
+ */
+export function rateLimitedRetryDelayMs(refusals: number): number {
+  const step = Math.min(Math.max(refusals, 1), RATE_LIMITED_RETRY_MS.length) - 1;
+  return RATE_LIMITED_RETRY_MS[step];
+}
+
+/** Records a `rate_limited` answer and returns how long the next proof request must wait. */
+function recordRateLimitedRefusal(): number {
+  rateLimitedRefusals += 1;
+  const delayMs = rateLimitedRetryDelayMs(rateLimitedRefusals);
+  rateLimitedRetryAtMs = NetworkTime.now() + delayMs;
+  return delayMs;
+}
+
+function resetRateLimitedBackoff() {
+  rateLimitedRefusals = 0;
+  rateLimitedRetryAtMs = -Infinity;
+}
+
+/**
+ * Returns when a proof request may next be sent after a `rate_limited` answer, or null if one may be sent
+ * now.
+ */
+function rateLimitedUntilMs(now: number): number | null {
+  return now < rateLimitedRetryAtMs ? rateLimitedRetryAtMs : null;
+}
+
 function scheduleReconcileWake(atMs: number) {
   if (reconcileWakeId) {
     clearTimeout(reconcileWakeId);
   }
+  // A renewal target can sit further out than `setTimeout` can wait. The delay is clamped, and a wake at
+  // the ceiling is harmless because `reconcileProProof` re-derives the target and re-arms.
   reconcileWakeId = setTimeout(
     () => {
       void reconcileProProof();
     },
-    Math.max(atMs - NetworkTime.now(), 0)
+    clampTimeoutDelay(atMs - NetworkTime.now())
   );
 }
 
-async function requestAndApplyProof(): Promise<void> {
+/**
+ * The revocation tags this process has started replacing a proof for. A tag stays here for the rest of
+ * the process, so only one chain of attempts ever runs for it.
+ */
+const replacementRequestedForTags = new Set<string>();
+
+/** Returns the earliest time the request spacing and any `rate_limited` backoff allow a proof request. */
+function nextProofRequestAllowedAtMs(): number {
+  return Math.max(lastProofRequestAt + COVERED_MS, rateLimitedRetryAtMs);
+}
+
+/**
+ * Returns true while our stored proof still carries `revocationTagB64` and its revocation has not yet
+ * taken effect. Once the proof is replaced, or the effective time passes and the proof is cleared, no
+ * further replacement is needed.
+ */
+function replacementStillNeeded(revocationTagB64: string): boolean {
+  return (
+    getFeatureFlag('proAvailable') &&
+    getCachedUserConfig().proConfig?.proProof.revocationTagB64 === revocationTagB64 &&
+    ProRevocationCache.pendingRevocationMsForB64Hash(revocationTagB64) !== null
+  );
+}
+
+/**
+ * Requests a proof to replace our own proof whose revocation tag is on the revocation list, without
+ * clearing the listed proof first. Returns whether a request was sent.
+ *
+ * The renewal loop never asks on its own, because libsession's renewal target does not consider
+ * revocation and treats a listed but unexpired proof as covered. The listed proof stays in config until
+ * the replacement lands, so a subscriber the backend still covers keeps Pro throughout.
+ *
+ * One chain of attempts runs per tag per process. A request is not sent within the covered spacing of
+ * the last proof request, which may already be the one that replaces it, or during a `rate_limited`
+ * backoff; a wake is armed for when they allow it instead. A request that fails transiently is retried on
+ * the `rate_limited` schedule. The chain stops once the proof is replaced or the revocation takes effect,
+ * at which point handleOwnProofOnRevocationList clears the proof.
+ */
+export function requestReplacementForListedProof(revocationTagB64: string): boolean {
+  if (!getFeatureFlag('proAvailable') || replacementRequestedForTags.has(revocationTagB64)) {
+    return false;
+  }
+  replacementRequestedForTags.add(revocationTagB64);
+  return attemptReplacement(revocationTagB64, 0);
+}
+
+/**
+ * Requests a proof now, for a user who was refused a Pro feature while the plan reads active. Returns
+ * whether a request was sent.
+ *
+ * The renewal loop does not always ask for a proof in this state, because libsession's renewal target
+ * asks for nothing when no proof is held and the access expiry has passed. That includes a device holding
+ * no proof during the grace period. A request is not sent within the covered spacing of the last proof request, which may
+ * be the one about to deliver the proof, or during a `rate_limited` backoff. A request held back this way
+ * is not rescheduled, because the user's next refused attempt asks again.
+ */
+export function requestProProofNow(): boolean {
+  if (!getFeatureFlag('proAvailable')) {
+    return false;
+  }
+  const now = NetworkTime.now();
+  if (now < nextProofRequestAllowedAtMs()) {
+    return false;
+  }
+  lastProofRequestAt = now;
+  window?.log?.info(
+    '[proProof] a Pro feature was refused while the plan reads active; requesting a proof'
+  );
+  void requestAndApplyProof();
+  return true;
+}
+
+/**
+ * Sends a replacement request now if the spacing and backoff allow it, or arms a wake for when they do.
+ * Returns whether a request was sent. `failures` counts the transient failures of this chain so far.
+ */
+function attemptReplacement(revocationTagB64: string, failures: number): boolean {
+  const now = NetworkTime.now();
+  const allowedAtMs = nextProofRequestAllowedAtMs();
+  if (now < allowedAtMs) {
+    scheduleReplacementAttempt(revocationTagB64, failures, allowedAtMs);
+    return false;
+  }
+  lastProofRequestAt = now;
+  window?.log?.info('[proProof] our proof is listed for revocation; requesting a replacement');
+  void requestReplacementAndRetryOnFailure(revocationTagB64, failures);
+  return true;
+}
+
+async function requestReplacementAndRetryOnFailure(revocationTagB64: string, failures: number) {
+  if (!(await requestAndApplyProof())) {
+    return;
+  }
+  const nextFailures = failures + 1;
+  scheduleReplacementAttempt(
+    revocationTagB64,
+    nextFailures,
+    NetworkTime.now() + rateLimitedRetryDelayMs(nextFailures)
+  );
+}
+
+function scheduleReplacementAttempt(revocationTagB64: string, failures: number, atMs: number) {
+  setTimeout(
+    () => {
+      if (replacementStillNeeded(revocationTagB64)) {
+        attemptReplacement(revocationTagB64, failures);
+      }
+    },
+    clampTimeoutDelay(atMs - NetworkTime.now())
+  );
+}
+
+/** Requests a proof and applies the answer. Returns true when the request failed transiently. */
+async function requestAndApplyProof(): Promise<boolean> {
+  let failedTransiently = true;
   try {
     const masterPrivKeyHex = await getProMasterKeyHex();
     // Deterministic rotating key for now; libsession owns the rotation schedule.
     const { rotatingSeedHex, rotatingPrivKeyHex } = await UserUtils.deriveCurrentProRotatingKey();
     const response = await ProBackendAPI.generateProProof({ masterPrivKeyHex, rotatingPrivKeyHex });
-    await applyProofOutcome(response, rotatingSeedHex);
+    failedTransiently = await applyProofOutcome(response, rotatingSeedHex);
     // Reflect any proof/status change in the UI without a restart.
     ConvoHub.use().get(UserUtils.getOurPubKeyStrFromCache())?.triggerUIRefresh();
   } catch (e) {
@@ -846,6 +1112,7 @@ async function requestAndApplyProof(): Promise<void> {
   }
   // Re-derive from fresh config: success -> far-future target; failure -> backed-off retry.
   void reconcileProProof();
+  return failedTransiently;
 }
 
 /**
@@ -877,6 +1144,11 @@ export async function reconcileProProof(): Promise<void> {
     return;
   }
   // Due.
+  const rateLimitedUntil = rateLimitedUntilMs(now);
+  if (rateLimitedUntil !== null) {
+    scheduleReconcileWake(rateLimitedUntil);
+    return;
+  }
   const covered = haveValidProof();
   if (covered) {
     darkAttempt = 0;
@@ -909,8 +1181,13 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
       getter: () => ProBackendAPI.getProStatus(args),
       payloadCreator,
       callback: async state => {
-        if (state.data) {
-          switch (state.data.userStatus) {
+        // A failed fetch keeps the previous response in `data` so the screens can still show the last
+        // known status, but nothing below may act on it. Writing it back into synced config would put an
+        // older access expiry, grace period and renewing flag over newer values that another device or a
+        // proof response wrote since, and the write would reach every device.
+        const response = state.isError ? null : state.data;
+        if (response) {
+          switch (response.userStatus) {
             case ProStatus.Active:
               window.log.debug(`[handleBackendProStatusChange] ProStatus.Active`);
               // Keep the cached access expiry fresh from the account horizon (catches a
@@ -924,15 +1201,15 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
               // ACCOUNT-level `gracePeriodDurationMs` at the response root — not `latestPayment`'s
               // field of the same name, which is one store's raw declaration and is not gated on
               // auto-renewal.
-              await UserConfigWrapperActions.setProAccessExpiry(state.data.expiryMs);
-              await writeProAutoRenewingToConfig(state.data.autoRenewing);
-              await UserConfigWrapperActions.setProGracePeriod(state.data.gracePeriodDurationMs);
+              await UserConfigWrapperActions.setProAccessExpiry(response.expiryMs);
+              await writeProAutoRenewingToConfig(response.autoRenewing);
+              await UserConfigWrapperActions.setProGracePeriod(response.gracePeriodDurationMs);
               await persistProConfigWrite();
               break;
 
             case ProStatus.Never:
             case ProStatus.Expired:
-              window.log.debug(`[handleBackendProStatusChange] ProStatus.${state.data.userStatus}`);
+              window.log.debug(`[handleBackendProStatusChange] ProStatus.${response.userStatus}`);
               // No/ended entitlement. Clear — but never wipe a currently-valid proof (a stale status
               // read vs a fresh proof another device just landed); the proof lifecycle is otherwise
               // the reconcile loop's.
@@ -949,7 +1226,7 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
               // the proof's own signature + expiry (hasValidCurrentProProof), and the backend simply
               // won't refresh it (or will revoke it) if the account has genuinely lapsed.
               window.log.warn(
-                `[handleBackendProStatusChange] unknown pro userStatus: ${state.data.userStatus}; leaving proof untouched`
+                `[handleBackendProStatusChange] unknown pro userStatus: ${response.userStatus}; leaving proof untouched`
               );
               break;
           }
@@ -957,10 +1234,10 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
           // raw fetched response, so without them a mocked expiry or status never reaches the code
           // that arms the CTAs and neither expiry CTA is reachable from a test.
           await handleExpiryCTAs(
-            mockedProExpiryMs() ?? state.data.expiryMs,
-            state.data.gracePeriodDurationMs,
-            proAutoRenewWithMock(state.data.autoRenewing),
-            proStatusWithMock(state.data.userStatus)
+            mockedProExpiryMs() ?? response.expiryMs,
+            response.gracePeriodDurationMs,
+            proAutoRenewWithMock(response.autoRenewing),
+            proStatusWithMock(response.userStatus)
           );
           markProStatusConfirmedThisRun();
           // on the first fetch of our pro status after a restart, we want to show the CTAs if needed
@@ -969,9 +1246,14 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
           }
           firstFetchProStatusHappened = true;
         }
+        // After the trigger above, so that a CTA it shows has reserved the app start occasion before app
+        // start is released to choose its own prompt. A failed fetch settles the status too: it leaves
+        // nothing new to confirm in this run.
+        startupGateFetchPending = false;
+        markProStatusSettledThisRun();
 
-        if (state.data) {
-          await putProStatusInStorage(state.data);
+        if (response) {
+          await putProStatusInStorage(response);
           // The access expiry may have moved, so re-aim #6 at the new horizon.
           void scheduleUserExpiryStatusWake();
         }
@@ -980,7 +1262,7 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
         // A get_pro_status fetch may have changed config (E / prepaid / status) — re-run the proof
         // renewal loop against the fresh state.
         //
-        // ⚠️ MUST stay outside the `if (state.data)` guards above — it runs on a FAILED fetch too, and
+        // ⚠️ MUST stay outside the `if (response)` guards above — it runs on a FAILED fetch too, and
         // that is load-bearing. The status floor is armed on *attempt*, so if a failure returned here
         // without reconciling, every trigger for the next 60s would be floored and skip its reconcile
         // as well; and when the proof loop is dormant (`pro_renewal_target` null) it has no wake of its
@@ -991,7 +1273,8 @@ const fetchGetProStatusFromProBackend = createAsyncThunk(
       },
       contextHandler: async state => {
         if (context === 'recover') {
-          if (state.data?.userStatus === ProStatus.Active) {
+          // Only a fresh response can confirm a recovery; a failed fetch still holds the previous one.
+          if (!state.isError && state.data?.userStatus === ProStatus.Active) {
             payloadCreator.dispatch(
               updateLocalizedPopupDialog({
                 title: { token: 'proAccessRestored' },

@@ -44,7 +44,8 @@ async function encryptForGroup(
   }
 
   const groupEncKeyHex = await MetaGroupWrapperActions.keyGetEncryptionKeyHex(destination);
-  const proRotatingPrivateKey = await UserUtils.getProRotatingPrivateKeyHex();
+  const proRotatingPrivateKey =
+    await UserUtils.getProRotatingPrivateKeyHexForContent(plainTextBuffer);
 
   const cipherText = await MultiEncryptWrapperActions.encryptForGroup([
     {
@@ -87,7 +88,8 @@ async function encryptMessageAndWrap(
   if (!PubKey.is05Pubkey(destination)) {
     throw new Error('encryptMessageAndWrap: now, this could only be a 05 pubkey');
   }
-  const proRotatingPrivateKey = await UserUtils.getProRotatingPrivateKeyHex();
+  const proRotatingPrivateKey =
+    await UserUtils.getProRotatingPrivateKeyHexForContent(plainTextBuffer);
 
   const encryptedAndWrappedData = await MultiEncryptWrapperActions.encryptFor1o1([
     {

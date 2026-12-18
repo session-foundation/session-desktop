@@ -34,13 +34,22 @@ export function isInterfoldAnnouncementDue({
 }
 
 /**
- * Shows the Interfold announcement through `show` if it is due, and returns whether it did.
+ * Shows the Interfold announcement through `show` if it is due and `reserve` allows it to open, and
+ * returns whether it did.
  *
  * The install date is the creation time of the database file, the same source the donate CTA uses.
- * The announcement is recorded as shown before `show` runs, so it counts as shown however it is
+ * `reserve` is asked once the announcement is known to be due, and the announcement is recorded as shown
+ * only if `reserve` returns true, so an announcement that gives way to another prompt is offered again on
+ * a later start. The record is written before `show` runs, so it counts as shown however it is
  * dismissed, and a failure to record it means it is not shown rather than shown again on the next start.
  */
-export async function showInterfoldAnnouncementIfDue(show: () => void): Promise<boolean> {
+export async function showInterfoldAnnouncementIfDue({
+  reserve,
+  show,
+}: {
+  reserve: () => boolean;
+  show: () => void;
+}): Promise<boolean> {
   if (Storage.get(SettingsKey.interfoldAnnouncementShown)) {
     return false;
   }
@@ -50,7 +59,7 @@ export async function showInterfoldAnnouncementIfDue(show: () => void): Promise<
     installedAtMs: await Data.getDBCreationTimestampMs(),
     shown: false,
   });
-  if (!due) {
+  if (!due || !reserve()) {
     return false;
   }
 
