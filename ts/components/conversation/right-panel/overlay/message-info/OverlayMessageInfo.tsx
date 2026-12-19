@@ -2,8 +2,6 @@ import { useEffect, useState } from 'react';
 
 import { useSelector } from 'react-redux';
 import styled from 'styled-components';
-// tslint:disable-next-line: no-submodule-imports
-import { clipboard } from 'electron';
 import { getAppDispatch } from '../../../../../state/dispatch';
 import { PropsForAttachment, closeRightPanel } from '../../../../../state/ducks/conversations';
 import { getMessageInfoId } from '../../../../../state/selectors/conversations';
@@ -38,7 +36,7 @@ import { SpacerLG, SpacerMD, SpacerXL } from '../../../../basic/Text';
 import { PanelButtonGroup, PanelIconButton } from '../../../../buttons';
 import { AttachmentInfo, MessageInfo } from './components';
 import { AttachmentCarousel } from './components/AttachmentCarousel';
-import { ToastUtils } from '../../../../../session/utils';
+import { MessageInteraction } from '../../../../../interactions';
 import { LUCIDE_ICONS_UNICODE } from '../../../../icon/lucide';
 import { PanelIconLucideIcon } from '../../../../buttons/panel/PanelIconButton';
 import { sectionActions } from '../../../../../state/ducks/section';
@@ -206,8 +204,7 @@ function CopyMessageBodyButton({ messageId }: WithMessageIdOpt) {
       text={{ token: 'messageCopy' }}
       iconElement={<PanelIconLucideIcon unicode={LUCIDE_ICONS_UNICODE.COPY} />}
       onClick={() => {
-        clipboard.writeText(messageBody || '');
-        ToastUtils.pushCopiedToClipBoard();
+        void MessageInteraction.copyBodyToClipboard(messageBody);
       }}
       dataTestId="copy-msg-from-details"
     />

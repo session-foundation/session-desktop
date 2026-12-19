@@ -1,6 +1,6 @@
 import { useIsPrivate } from '../../hooks/useParamSelector';
+import { MessageInteraction } from '../../interactions';
 import { PubKey } from '../../session/types';
-import { ToastUtils } from '../../session/utils';
 import { useMessageDirection } from '../../state/selectors';
 
 function useShowCopyAccountId({ sender, messageId }: { sender?: string; messageId?: string }) {
@@ -26,7 +26,6 @@ export function useShowCopyAccountIdCb({
   }
 
   return () => {
-    window.clipboard.writeText(sender);
-    ToastUtils.pushCopiedToClipBoard();
+    void MessageInteraction.copyBodyToClipboard(sender);
   };
 }

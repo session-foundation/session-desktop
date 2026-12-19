@@ -3,6 +3,7 @@ import styled from 'styled-components';
 import { getAppDispatch } from '../../../../state/dispatch';
 import { useOurConversationUsername, useOurAvatarPath } from '../../../../hooks/useParamSelector';
 import { UserUtils, ToastUtils } from '../../../../session/utils';
+import { MessageInteraction } from '../../../../interactions';
 import { resetConversationExternal } from '../../../../state/ducks/conversations';
 import {
   onionPathModal,
@@ -337,8 +338,7 @@ export const DefaultSettingPage = (modalState: UserSettingsModalState) => {
   };
 
   function copyAccountIdToClipboard() {
-    window.clipboard.writeText(us);
-    ToastUtils.pushCopiedToClipBoard();
+    void MessageInteraction.copyBodyToClipboard(us);
   }
 
   return (

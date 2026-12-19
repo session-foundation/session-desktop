@@ -269,7 +269,7 @@ function CopyLinkMenuItem({ ...internalProps }: InternalProps) {
   return internalProps.propsFromTrigger?.triggerUrl ? (
     <MenuItem
       onClick={() => {
-        MessageInteraction.copyBodyToClipboard(internalProps.propsFromTrigger.triggerUrl);
+        void MessageInteraction.copyBodyToClipboard(internalProps.propsFromTrigger.triggerUrl);
       }}
       iconType={LUCIDE_ICONS_UNICODE.COPY}
       isDangerAction={false}

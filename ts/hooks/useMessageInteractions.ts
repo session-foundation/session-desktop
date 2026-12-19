@@ -76,7 +76,7 @@ export function useMessageCopyText(messageId?: string) {
         const selectedText = selection?.toString().trim();
 
         // NOTE: the copy action should copy selected text (if any) then fallback to the whole message
-        MessageInteraction.copyBodyToClipboard(selectedText || text);
+        void MessageInteraction.copyBodyToClipboard(selectedText || text);
       }
     : null;
 }
@@ -90,7 +90,7 @@ export function useMessageCopyCommunityInvitationUrl(messageId?: string) {
     ? null
     : () => {
         window.log.info('Copying community invitation url', fullUrl);
-        MessageInteraction.copyBodyToClipboard(fullUrl);
+        void MessageInteraction.copyBodyToClipboard(fullUrl);
       };
 }
 

@@ -21,7 +21,7 @@ async function copyItAsync(conversationId: string) {
   }
 
   if (fromWrapper.fullUrlWithPubkey) {
-    window.clipboard.writeText(fromWrapper.fullUrlWithPubkey);
+    await window.clipboard.writeText(fromWrapper.fullUrlWithPubkey);
     ToastUtils.pushCopiedToClipBoard();
   }
 }
