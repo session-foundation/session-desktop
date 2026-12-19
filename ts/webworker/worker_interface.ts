@@ -18,6 +18,7 @@ export class WorkerInterface {
   private _jobCounter: number;
   private readonly _jobs: Record<number, any>;
   private readonly _worker: Worker;
+  private _workerError: Error | undefined;
 
   constructor(path: string, timeout = WORKER_TIMEOUT) {
     (process as any).dlopen = () => {
@@ -51,9 +52,53 @@ export class WorkerInterface {
 
       return resolve(result);
     };
+
+    this._worker.onerror = event => {
+      // an error event is treated as fatal (e.g. the worker's native module could not be loaded).
+      // Our workers catch their own errors in onmessage, so this should only fire when the worker
+      // script itself fails. Remember it so that later calls fail right away, and reject the
+      // pending jobs instead of letting each of them wait for the timeout.
+      const cause = event?.message || 'unknown error';
+      const error = new Error(`Worker ${path} failed: ${cause}`);
+      this._workerError = error;
+      try {
+        this._worker.terminate?.();
+      } catch {
+        // nothing to do, the worker is already considered dead
+      }
+      this._logWorkerError(error);
+      this._rejectAllJobs(error);
+    };
+
+    this._worker.onmessageerror = () => {
+      // a message we cannot deserialize cannot be linked to a job, so fail all the pending ones.
+      // The worker itself might still be alive, so we do not mark it as dead.
+      const error = new Error(`Worker ${path} sent a message that could not be deserialized`);
+      this._logWorkerError(error);
+      this._rejectAllJobs(error);
+    };
+  }
+
+  private _logWorkerError(error: Error) {
+    try {
+      window?.log?.error(error.message);
+    } catch {
+      // logging must never prevent the pending jobs from being rejected
+    }
+  }
+
+  private _rejectAllJobs(error: Error) {
+    for (const job of Object.values(this._jobs)) {
+      // a job registered but not yet updated has no reject function
+      job.reject?.(error);
+    }
   }
 
   public async callWorker(fnName: string, ...args: any) {
+    if (this._workerError) {
+      throw this._workerError;
+    }
+
     const jobId = this._makeJob(fnName);
 
     return new Promise((resolve, reject) => {
