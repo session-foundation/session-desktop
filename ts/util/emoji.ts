@@ -92,6 +92,13 @@ export async function initialiseEmojiData(data: any): Promise<void> {
   await init({ data, i18n: i18nEmojiData });
 }
 
+/**
+ * Loads the emoji panel's labels again, for when the locale in use changed.
+ */
+export async function refreshEmojiPanelI18n() {
+  i18nEmojiData = await loadEmojiPanelI18n();
+}
+
 // Synchronous version of Emoji Mart's SearchIndex.search()
 // If we upgrade the package things will probably break
 export function searchSync(query: string, args?: any): Array<FixedBaseEmoji> {

@@ -36,6 +36,27 @@ function resolveLocale(crowdinLocale: string): CrowdinLocale {
   return 'en' as CrowdinLocale;
 }
 
+/**
+ * The locale to load: the language picked in the settings when there is one, the system's otherwise.
+ *
+ * `LANGUAGE` is read before Electron's answer because that is where Linux keeps the system
+ * language, and it is how the language could be forced before the setting existed.
+ */
+export function pickAppLocale({
+  savedLanguage,
+  envLanguage,
+  systemLocale,
+}: {
+  savedLanguage: unknown;
+  envLanguage: string | undefined;
+  systemLocale: string | undefined;
+}): string {
+  if (typeof savedLanguage === 'string' && isCrowdinLocale(savedLanguage)) {
+    return savedLanguage;
+  }
+  return keepFullLocalePart(envLanguage || systemLocale || 'en');
+}
+
 export function loadLocalizedDictionary({ appLocale }: { appLocale: string }): {
   crowdinLocale: CrowdinLocale;
 } {

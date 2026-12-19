@@ -1,6 +1,12 @@
 // this file is a weird one as it is used by both sides of electron at the same time
 
-import { i18nLog, setInitialLocale } from './shared';
+import {
+  getCrowdinLocale,
+  i18nLog,
+  isSessionLocaleSet,
+  notifyCrowdinLocaleChanged,
+  setInitialLocale,
+} from './shared';
 import { type CrowdinLocale, setLocaleInUse, setLogger } from '../../localization';
 import { isUnitTest } from '../../shared/env_vars';
 
@@ -17,6 +23,8 @@ export const setupI18n = ({ crowdinLocale }: { crowdinLocale: CrowdinLocale }) =
     throw new Error(`crowdinLocale not provided in i18n setup`);
   }
 
+  const previousLocale = isSessionLocaleSet() ? getCrowdinLocale() : undefined;
+
   setInitialLocale(crowdinLocale);
 
   if (!isUnitTest()) {
@@ -25,4 +33,9 @@ export const setupI18n = ({ crowdinLocale }: { crowdinLocale: CrowdinLocale }) =
   }
   setLogger(i18nLog);
   setLocaleInUse(crowdinLocale);
+
+  if (previousLocale && previousLocale !== crowdinLocale) {
+    // last, so that whatever redraws from this already reads the new locale
+    notifyCrowdinLocaleChanged();
+  }
 };

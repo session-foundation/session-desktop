@@ -27,6 +27,7 @@ export type UserSettingsPage =
   | 'conversations'
   | 'message-requests'
   | 'appearance'
+  | 'language'
   | 'recovery-password'
   | 'help'
   | 'blocked-contacts'

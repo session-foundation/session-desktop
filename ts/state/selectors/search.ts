@@ -12,6 +12,7 @@ import { SearchStateType, type SearchType } from '../ducks/search';
 import { getConversationLookup } from './conversations';
 import { ConversationTypeEnum } from '../../models/types';
 import { tr } from '../../localization/localeTools';
+import { getLocale } from './locale';
 
 export const getSearch = (state: StateType): SearchStateType => state.search;
 
@@ -107,7 +108,8 @@ export type SearchResultsMergedListItem =
   | { contactConvoId: string; displayName?: string }
   | MessageResultProps;
 
-export const getSearchResultsList = createSelector([getSearchResults], searchState => {
+// the locale is an input as the section headers are localized here
+export const getSearchResultsList = createSelector([getSearchResults, getLocale], searchState => {
   const { searchResultContactsAndGroups, searchResultMessages } = searchState;
   const builtList = [];
 

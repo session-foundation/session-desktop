@@ -7,6 +7,7 @@ import { DefaultSettingPage } from './pages/DefaultSettingsPage';
 import { EditPasswordSettingsPage } from './pages/EditPasswordSettingsPage';
 import { ExportBackupSettingsPage } from './pages/ExportBackupSettingsPage';
 import { HelpSettingsPage } from './pages/HelpSettingsPage';
+import { LanguageSettingsPage } from './pages/LanguageSettingsPage';
 import { SessionNetworkPage } from './pages/network/SessionNetworkPage';
 import { NotificationsSettingsPage } from './pages/NotificationsSettingsPage';
 import { PreferencesSettingsPage } from './pages/PreferencesSettingsPage';
@@ -39,6 +40,8 @@ export const UserSettingsDialog = (modalState: UserSettingsModalState) => {
       return <BlockedContactsSettingsPage {...modalState} />;
     case 'appearance':
       return <AppearanceSettingsPage {...modalState} />;
+    case 'language':
+      return <LanguageSettingsPage {...modalState} />;
     case 'recovery-password':
       return <RecoveryPasswordSettingsPage {...modalState} />;
     case 'password':

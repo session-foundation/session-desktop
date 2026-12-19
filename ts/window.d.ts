@@ -5,6 +5,7 @@ import { Store } from '@reduxjs/toolkit';
 
 import { PrimaryColorStateType, ThemeStateType } from './themes/constants/colors';
 import type { EventEmitter } from './shared/event_emitter';
+import type { CrowdinLocale } from './localization';
 import type {
   SessionDataFeatureFlags,
   SessionBooleanFeatureFlags,
@@ -83,6 +84,8 @@ declare global {
     }) => Promise<void>;
     setStartInTray: (val: boolean) => Promise<void>;
     getStartInTray: () => Promise<boolean>;
+    getLanguageSetting: () => CrowdinLocale | null;
+    setLanguageSetting: (language: CrowdinLocale | null) => { crowdinLocale: CrowdinLocale };
     getOpengroupPruning: () => Promise<boolean>;
     setOpengroupPruning: (val: boolean) => Promise<void>;
     closeAbout: () => void;

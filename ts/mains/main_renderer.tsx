@@ -23,8 +23,7 @@ import { Notifications } from '../util/notifications';
 import { Registration } from '../util/registration';
 import { Storage, isSignInByLinking } from '../util/storage';
 import { getOppositeTheme, isThemeMismatched } from '../util/theme';
-import { getCrowdinLocale } from '../util/i18n/shared';
-import { rtlLocales } from '../localization';
+import { syncBodyDirectionWithLocale } from '../util/i18n/rtlSupport';
 import { SessionEventEmitter } from '../shared/event_emitter';
 import { doAppStartUp } from '../state/startup';
 import { getSodiumRenderer } from '../session/crypto';
@@ -225,15 +224,8 @@ async function start() {
     void connect();
   });
 
-  function switchBodyToRtlIfNeeded() {
-    const loc = getCrowdinLocale();
-    if (rtlLocales.includes(loc) && !document.getElementById('body')?.classList.contains('rtl')) {
-      document.getElementById('body')?.classList.add('rtl');
-    }
-  }
-
   async function openInbox() {
-    switchBodyToRtlIfNeeded();
+    syncBodyDirectionWithLocale();
     const hideMenuBar = Storage.get('hide-menu-bar', true) as boolean;
     window.setAutoHideMenuBar(hideMenuBar);
     window.setMenuBarVisibility(!hideMenuBar);
@@ -251,7 +243,7 @@ async function start() {
     const container = document.getElementById('root');
     const root = createRoot(container!);
     root.render(<SessionRegistrationView />);
-    switchBodyToRtlIfNeeded();
+    syncBodyDirectionWithLocale();
   }
 
   DisappearingMessages.initExpiringMessageListener();

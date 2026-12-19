@@ -216,8 +216,9 @@ import { getAppRootPath } from '../node/getRootPath';
 import { setLatestRelease } from '../node/latest_desktop_release';
 import { isDevProd, isTestIntegration } from '../shared/env_vars';
 
-import { isSessionLocaleSet, getCrowdinLocale, keepFullLocalePart } from '../util/i18n/shared';
-import { loadLocalizedDictionary } from '../node/locale';
+import { isSessionLocaleSet, getCrowdinLocale } from '../util/i18n/shared';
+import { loadLocalizedDictionary, pickAppLocale } from '../node/locale';
+import { isCrowdinLocale } from '../localization';
 import LIBSESSION_CONSTANTS from '../session/utils/libsession/libsession_constants';
 import { isReleaseChannel } from '../updater/types';
 import { canAutoUpdate, checkForUpdates } from '../updater/updater';
@@ -818,7 +819,7 @@ app.on('ready', async () => {
   );
 
   if (!isSessionLocaleSet()) {
-    const appLocale = keepFullLocalePart(process.env.LANGUAGE || app.getLocale() || 'en');
+    const appLocale = getAppLocale();
     const loadedLocale = loadLocalizedDictionary({ appLocale });
     console.log(`appLocale is ${appLocale}`);
     console.log(`crowdin locale is ${loadedLocale.crowdinLocale}`);
@@ -968,6 +969,17 @@ async function showMainWindow() {
   setupMenu();
 }
 
+/**
+ * The locale the app should be in right now, see `pickAppLocale`.
+ */
+function getAppLocale() {
+  return pickAppLocale({
+    savedLanguage: userConfig.get('language'),
+    envLanguage: process.env.LANGUAGE,
+    systemLocale: app.getLocale(),
+  });
+}
+
 function setupMenu() {
   const { platform } = process;
   const menuOptions = {
@@ -1077,6 +1089,37 @@ ipc.on('locale-data', event => {
   event.returnValue = {
     crowdinLocale: getCrowdinLocale(),
   };
+});
+
+// The language picked in the settings, or null when the app follows the system
+ipc.on('get-language-setting', event => {
+  const savedLanguage = userConfig.get('language');
+  // eslint-disable-next-line no-param-reassign
+  event.returnValue =
+    typeof savedLanguage === 'string' && isCrowdinLocale(savedLanguage) ? savedLanguage : null;
+});
+
+/**
+ * Saves the language picked in the settings (null to follow the system again) and switches to it:
+ * every locale is already in memory, so nothing has to restart. This side redraws what it holds, the
+ * menus, and answers with the locale now in use for the renderer to do the same.
+ */
+ipc.on('set-language-setting', (event, language: unknown) => {
+  if (language === null) {
+    userConfig.unset('language');
+  } else if (typeof language === 'string' && isCrowdinLocale(language)) {
+    userConfig.set('language', language);
+  } else {
+    console.warn(`set-language-setting: ignoring unknown language "${language}"`);
+  }
+
+  const { crowdinLocale } = loadLocalizedDictionary({ appLocale: getAppLocale() });
+  setupMenu();
+  if (tray) {
+    tray.updateContextMenu();
+  }
+  // eslint-disable-next-line no-param-reassign
+  event.returnValue = { crowdinLocale };
 });
 
 ipc.on('draw-attention', () => {

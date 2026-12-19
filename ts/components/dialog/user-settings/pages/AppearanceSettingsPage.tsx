@@ -7,10 +7,14 @@ import { contextMenu } from 'react-contexify';
 import { useRef } from 'react';
 import { getAppDispatch } from '../../../../state/dispatch';
 
-import { type UserSettingsModalState } from '../../../../state/ducks/modalDialog';
+import {
+  userSettingsModal,
+  type UserSettingsModalState,
+} from '../../../../state/ducks/modalDialog';
 import {
   PanelButton,
   PanelButtonGroup,
+  PanelButtonText,
   PanelButtonTextWithSubText,
   PanelLabelWithDescription,
 } from '../../../buttons/panel/PanelButton';
@@ -46,6 +50,10 @@ import { Menu, MenuItem } from '../../../menu/items/MenuItem';
 import { ZOOM_FACTOR } from '../../../../session/constants';
 import { SessionContextMenuContainerItemsCentered } from '../../../SessionContextMenuContainer';
 import { UserSettingsModalContainer } from '../components/UserSettingsModalContainer';
+import { languageName } from '../../../../localization';
+import { getLanguageSetting } from '../../../../util/i18n/languageSetting';
+import { getCrowdinLocale } from '../../../../util/i18n/shared';
+import { Localizer } from '../../../basic/Localizer';
 
 const StyledPrimaryColorSwitcherContainer = styled.div`
   display: flex;
@@ -375,6 +383,44 @@ function ZoomFactorPicker({ forceUpdate }: { forceUpdate: () => void }) {
   );
 }
 
+/**
+ * Opens the list of languages. Shows the language in use, or that the system decides.
+ */
+function LanguagePicker() {
+  const dispatch = getAppDispatch();
+  const baseDataTestId = 'language';
+  const followsSystem = getLanguageSetting() === null;
+
+  return (
+    <GenericPanelButtonWithAction
+      rowDataTestId={`${baseDataTestId}-settings-row`}
+      onClick={() => {
+        dispatch(userSettingsModal({ userSettingsPage: 'language' }));
+      }}
+      textElement={
+        <PanelButtonText
+          text={{ token: 'appearanceLanguage' }}
+          textDataTestId={`${baseDataTestId}-settings-text`}
+        />
+      }
+      actionElement={
+        <Flex $container={true} $flexDirection="row" height="100%" $alignItems="center">
+          <H9 style={{ flexShrink: 0 }}>
+            {followsSystem ? <Localizer token="theDefault" /> : languageName(getCrowdinLocale())}
+          </H9>
+          <LucideIcon
+            dataTestId={`${baseDataTestId}-settings-chevron`}
+            unicode={LUCIDE_ICONS_UNICODE.CHEVRON_RIGHT}
+            iconSize="medium"
+            iconColor="var(--text-primary-color)"
+            style={{ paddingInlineEnd: 'var(--margins-xs)' }}
+          />
+        </Flex>
+      }
+    />
+  );
+}
+
 export function AppearanceSettingsPage(modalState: UserSettingsModalState) {
   const backAction = useUserSettingsBackAction(modalState);
   const closeAction = useUserSettingsCloseAction(modalState);
@@ -439,6 +485,7 @@ export function AppearanceSettingsPage(modalState: UserSettingsModalState) {
       <PanelLabelWithDescription title={{ token: 'display' }} />
       <PanelButtonGroup>
         <ZoomFactorPicker forceUpdate={forceUpdate} />
+        <LanguagePicker />
       </PanelButtonGroup>
       {isHideMenuBarSupported() ? (
         <>
