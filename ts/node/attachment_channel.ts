@@ -6,7 +6,10 @@ import { readdir } from 'fs/promises';
 import { isString } from 'lodash';
 import path from 'path';
 
-import { getAttachmentsPath } from '../shared/attachments/shared_attachments';
+import {
+  getAttachmentsPath,
+  toPortableAttachmentPath,
+} from '../shared/attachments/shared_attachments';
 import { sqlNode } from './sql';
 
 let initialized = false;
@@ -30,7 +33,7 @@ const getAllAttachments = async (userDataPath: string) => {
   for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
     if (entry.isFile()) {
       const fullPath = path.join(entry.parentPath ?? entry.parentPath, entry.name);
-      files.push(path.relative(dir, fullPath));
+      files.push(toPortableAttachmentPath(path.relative(dir, fullPath)));
     }
   }
 

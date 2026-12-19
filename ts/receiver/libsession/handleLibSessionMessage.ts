@@ -5,6 +5,7 @@ import { LibSodiumWrappers, WithLibSodiumWrappers } from '../../session/crypto';
 import { PubKey } from '../../session/types';
 import { DecryptionFailed, InvalidMessage } from '../../session/utils/errors';
 import { assertUnreachable } from '../../types/sqlSharedTypes';
+import { ed25519Str } from '../../session/utils/String';
 import {
   MetaGroupWrapperActions,
   UserGroupsWrapperActions,
@@ -20,8 +21,11 @@ async function handleLibSessionKickedMessage({
   sodium,
   ourPk,
   groupPk,
+  storedAtMs,
 }: {
   decrypted: Uint8Array;
+  /** The time the swarm stored the kick, in milliseconds. It is undefined if the swarm gave none. */
+  storedAtMs: number | undefined;
   sodium: LibSodiumWrappers;
   ourPk: PubkeyType;
   groupPk: GroupPubkeyType;
@@ -49,6 +53,21 @@ async function handleLibSessionKickedMessage({
   }
 
   const groupInUserGroup = await UserGroupsWrapperActions.getGroup(groupPk);
+
+  // A kick stored before we last joined is from an earlier membership. Handling a kick clears the
+  // group's fetched hashes, so after a re-invite the old kick is fetched again, and its generation
+  // cannot tell it apart: a re-invite made while a rekey is pending rekeys into the generation the
+  // kick was stamped with. Only admins can store to the namespace kicks come from, so the swarm's
+  // timestamp can be trusted. When either time is missing the kick applies, because leaving a
+  // removed member in the group is worse than acting on an old kick.
+  const joinedAtMs = (groupInUserGroup?.joinedAtSeconds ?? 0) * 1000;
+  if (joinedAtMs > 0 && storedAtMs !== undefined && storedAtMs > 0 && storedAtMs < joinedAtMs) {
+    window.log.info(
+      `handleLibSessionKickedMessage: ignoring a kick from ${ed25519Str(groupPk)} stored before we joined`
+    );
+    return;
+  }
+
   const inviteWasPending = groupInUserGroup?.invitePending || false;
 
   await ConvoHub.use().deleteGroup(groupPk, {
@@ -67,6 +86,8 @@ async function handleLibSessionMessage(
     domain: EncryptionDomain;
     ourPk: PubkeyType;
     groupPk: GroupPubkeyType;
+    /** The time the swarm stored the message, in milliseconds. It is undefined if the swarm gave none. */
+    storedAtMs: number | undefined;
   } & WithLibSodiumWrappers
 ) {
   switch (opts.domain) {

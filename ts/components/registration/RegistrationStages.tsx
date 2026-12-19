@@ -18,7 +18,7 @@ import { Flex } from '../basic/Flex';
 import { SpacerXL, SpacerXS } from '../basic/Text';
 import { SessionIcon } from '../icon';
 import { OnboardContainer } from './components';
-import { CreateAccount, RestoreAccount, Start } from './stages';
+import { CreateAccount, RestoreAccount, RestoreBackup, Start } from './stages';
 import { showLinkVisitWarningDialog } from '../dialog/OpenUrlModal';
 import { SessionLucideIconButton } from '../icon/SessionIconButton';
 import { LUCIDE_ICONS_UNICODE } from '../icon/lucide';
@@ -87,6 +87,7 @@ export const RegistrationStages = () => {
             {step === Onboarding.Start ? <Start /> : null}
             {step === Onboarding.CreateAccount ? <CreateAccount /> : null}
             {step === Onboarding.RestoreAccount ? <RestoreAccount /> : null}
+            {step === Onboarding.RestoreBackup ? <RestoreBackup /> : null}
           </OnboardContainer>
         </Flex>
       </StyledRegistrationContainer>

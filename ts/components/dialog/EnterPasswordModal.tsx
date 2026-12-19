@@ -13,6 +13,7 @@ import {
   WrapperModalWidth,
 } from '../SessionWrapperModal';
 import { ShowHideSessionInput } from '../inputs/SessionInput';
+import { ModalDescription } from './shared/ModalDescriptionContainer';
 
 export type EnterPasswordModalProps = {
   setPasswordValid: (value: boolean) => void;
@@ -21,8 +22,8 @@ export type EnterPasswordModalProps = {
 };
 
 const showHideButtonAriaLabels = {
-  hide: 'Hide recovery password toggle',
-  show: 'Reveal recovery password toggle',
+  hide: 'Hide password toggle',
+  show: 'Reveal password toggle',
 } as const;
 
 const showHideButtonDataTestIds = {
@@ -30,9 +31,15 @@ const showHideButtonDataTestIds = {
   show: 'reveal-password-input-toggle',
 } as const;
 
+const recoveryPasswordMinWords = 12;
+
+function looksLikeRecoveryPassword(input: string) {
+  return input.trim().split(/\s+/).length >= recoveryPasswordMinWords;
+}
+
 export const EnterPasswordModal = (props: EnterPasswordModalProps) => {
   const { setPasswordValid, onClickOk, onClickClose } = props;
-  const title = tr('sessionRecoveryPassword');
+  const title = tr('recoveryPasswordView');
 
   const [password, setPassword] = useState('');
   const [providedError, setProvidedError] = useState<string | undefined>(undefined);
@@ -54,7 +61,9 @@ export const EnterPasswordModal = (props: EnterPasswordModalProps) => {
       dispatch(updateEnterPasswordModal(null));
     } catch (e) {
       window.log.error('window.onTryPassword failed with', e);
-      setProvidedError(tr('passwordIncorrect'));
+      setProvidedError(
+        looksLikeRecoveryPassword(password) ? tr('enterPasswordTooltip') : tr('passwordIncorrect')
+      );
     }
   };
 
@@ -89,6 +98,11 @@ export const EnterPasswordModal = (props: EnterPasswordModalProps) => {
         </ModalActionsContainer>
       }
     >
+      <SpacerSM />
+      <ModalDescription
+        dataTestId="modal-description"
+        localizerProps={{ token: 'enterPasswordTooltip' }}
+      />
       <SpacerSM />
       <ShowHideSessionInput
         ariaLabel="password input"

@@ -66,6 +66,16 @@ export const SettingsKey = {
   lightboxVideoVolume: 'lightboxVideoVolume',
   showRecoveryPhrasePrompt: 'showRecoveryPhrasePrompt',
   dismissedRecoveryPhrasePrompt: 'dismissedRecoveryPhrasePrompt',
+  /** Set once the Recovery Password page has been opened, from anywhere. */
+  viewedRecoveryPassword: 'viewedRecoveryPassword',
+  /** How many times the app password page of the Secure your account banner was snoozed. */
+  appPasswordPromptSnoozeCount: 'appPasswordPromptSnoozeCount',
+  /** Until when (ms) the app password page of the Secure your account banner is snoozed. */
+  appPasswordPromptSnoozedUntil: 'appPasswordPromptSnoozedUntil',
+  /** Set once 5 messages have been sent outside communities: the Secure your account banner waits for it. */
+  sentFiveMessages: 'sentFiveMessages',
+  /** Messages sent outside communities, counted as they are sent, until 5 are reached. */
+  sentMessagesCounted: 'sentMessagesCounted',
   hideMessageRequests: 'hideMessageRequests',
   identityKey: 'identityKey',
   blocked: 'blocked',
@@ -114,6 +124,8 @@ export const SettingsKey = {
   // NOTE: for these CTAs undefined means it has never been shown in this cycle of pro access, true means it needs to be shown and false means it has been shown and dont show it again.
   proExpiringSoonCTA: 'proExpiringSoonCTA',
   proExpiredCTA: 'proExpiredCTA',
+  /** Set once the Interfold announcement has been shown, after which it never shows again. */
+  interfoldAnnouncementShown: 'interfoldAnnouncementShown',
   /**
    * The three values behind the unsupported-message banner, number | undefined (ms since epoch, network
    * time). See `unsupportedBannerState` for how they combine.

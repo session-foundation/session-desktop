@@ -200,9 +200,15 @@ async function pushChangesToGroupSwarmIfNeeded({
       m instanceof DeleteHashesFromGroupNodeSubRequest
   );
 
+  // The pending configs come first, keys before the info and members they may be encrypted with.
+  // The supplemental comes after the members config. Another admin device that loads the
+  // supplemental may be made to rekey by it, and the rekey has to include the members the
+  // supplemental was made for. It carries only keys already stored, so nothing before it depends on
+  // it. Each pending config's result is also read back by its position in pendingConfigData, which
+  // only holds while the pending configs come first.
   const sortedSubRequests = compact([
-    supplementalKeysSubRequest, // this needs to be stored first
-    ...pendingConfigRequests, // groupKeys are first in this array, so all good, then groupInfos are next
+    ...pendingConfigRequests,
+    supplementalKeysSubRequest,
     ...extraStoreRequests, // this can be stored anytime
     ...extraRequests,
   ]);
@@ -211,9 +217,6 @@ async function pushChangesToGroupSwarmIfNeeded({
 
   const result = await timeoutWithAbort(
     MessageSender.sendEncryptedDataToSnode({
-      // Note: this is on purpose that supplementalKeysSubRequest is before pendingConfigRequests.
-      // This is to avoid a race condition where a device is polling while we
-      // are posting the configs (already encrypted with the new keys)
       sortedSubRequests,
       destination: groupPk,
       method: 'sequence',

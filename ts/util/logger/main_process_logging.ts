@@ -58,6 +58,68 @@ declare global {
 
 let globalLogger: undefined | pino.Logger;
 
+let logFolder: string | undefined;
+
+/**
+ * Asks where to save the logs, then writes them there, with `additionalInfo` appended.
+ * Works without a window, so it can be offered before the app has started.
+ * Returns whether the logs were saved.
+ */
+export async function exportLogsToFile(additionalInfo: unknown): Promise<boolean> {
+  const logPath = logFolder;
+  if (!logPath) {
+    console.error('exportLogsToFile: the logger is not initialized');
+    return false;
+  }
+  if (!existsSync(logPath)) {
+    mkdirSync(logPath, { recursive: true });
+  }
+
+  let data: FetchLogIpcData;
+  try {
+    console.info(`Trying to loading log data in ${logPath}`);
+    const logEntries = fetchLogs(logPath);
+    data = {
+      logEntries,
+    };
+  } catch (error) {
+    console.error(`Problem loading log data in ${logPath}: ${Errors.toString(error)}`);
+    return false;
+  }
+
+  const options: Electron.SaveDialogOptions = {
+    title: 'Save debug log',
+    defaultPath: path.join(
+      app.getPath('desktop'),
+      `session_debug_${new Date().toISOString().replace(/:/g, '_')}.txt`
+    ),
+    properties: ['createDirectory'],
+  };
+
+  try {
+    const result = await dialog.showSaveDialog(options);
+    const outputPath = result.filePath;
+    console.info(`[log] About to save logs to ${outputPath}`);
+    if (result === undefined || outputPath === undefined || outputPath === '') {
+      throw Error("User clicked Save button but didn't create a file");
+    }
+
+    // append any additional info to body here
+    const { body, countOfLines } = getLogFromData(data, additionalInfo);
+    const start = Date.now();
+    console.info(`[log] About to write to exported file ${countOfLines} lines`);
+    writeFileSync(outputPath, body, { encoding: 'utf-8', flush: true });
+
+    console.info(
+      `[log] Exported logs to ${outputPath} from ${logPath} took: ${Date.now() - start}ms`
+    );
+    return true;
+  } catch (err) {
+    console.error(`Error saving debug log ${Errors.toString(err)}`);
+    return false;
+  }
+}
+
 export async function initializeMainProcessLogger(
   getMainWindow: () => null | BrowserWindow
 ): Promise<LoggerType> {
@@ -97,6 +159,8 @@ export async function initializeMainProcessLogger(
 
   const logger = buildPinoLogger(logFile, onClose);
 
+  logFolder = logPath;
+
   // eslint-disable-next-line @typescript-eslint/no-misused-promises
   ipc.on('export-logs', async () => {
     const mainWindow = getMainWindow();
@@ -105,52 +169,7 @@ export async function initializeMainProcessLogger(
       return;
     }
     const additionalInfo = await fetchAdditionalLogData(mainWindow);
-
-    if (!existsSync(logPath)) {
-      mkdirSync(logPath, { recursive: true });
-    }
-
-    let data: FetchLogIpcData;
-    try {
-      logger.info(`Trying to loading log data in ${logPath}`);
-      const logEntries = fetchLogs(logPath);
-      data = {
-        logEntries,
-      };
-    } catch (error) {
-      logger.error(`Problem loading log data in ${logPath}: ${Errors.toString(error)}`);
-      return;
-    }
-
-    const options: Electron.SaveDialogOptions = {
-      title: 'Save debug log',
-      defaultPath: path.join(
-        app.getPath('desktop'),
-        `session_debug_${new Date().toISOString().replace(/:/g, '_')}.txt`
-      ),
-      properties: ['createDirectory'],
-    };
-
-    try {
-      const result = await dialog.showSaveDialog(options);
-      const outputPath = result.filePath;
-      console.info(`[log] About to save logs to ${outputPath}`);
-      if (result === undefined || outputPath === undefined || outputPath === '') {
-        throw Error("User clicked Save button but didn't create a file");
-      }
-
-      // append any additional info to body here
-      const { body, countOfLines } = getLogFromData(data, additionalInfo);
-      const start = Date.now();
-      console.info(`[log] About to write to exported file ${countOfLines} lines`);
-      writeFileSync(outputPath, body, { encoding: 'utf-8', flush: true });
-
-      console.info(
-        `[log] Exported logs to ${outputPath} from ${logPath} took: ${Date.now() - start}ms`
-      );
-    } catch (err) {
-      console.error(`Error saving debug log ${Errors.toString(err)}`);
-    }
+    await exportLogsToFile(additionalInfo);
   });
 
   ipc.removeHandler('delete-all-logs');

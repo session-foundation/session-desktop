@@ -303,7 +303,7 @@ const handleMessagesResponseV4 = async (
       const toProcess = messagesWithResolvedBlindedIdsIfFound
         .filter(m => m.data)
         .map(m => ({
-          contentOrEnvelope: fromBase64ToArray(m.data!),
+          paddedContent: fromBase64ToArray(m.data!),
           // we need to forward the id so we can map what was successfully decrypted
           // with the fields we have on the request itself.
           serverId: m.id,
@@ -453,7 +453,7 @@ async function handleInboxOutboxMessages(
         );
 
       const decrypted = await MultiEncryptWrapperActions.decryptForCommunity(
-        [{ contentOrEnvelope: unblindedPlaintext, serverId: inboxOutboxItem.id }],
+        [{ paddedContent: unblindedPlaintext, serverId: inboxOutboxItem.id }],
         { nowMs: NetworkTime.now(), proBackendPubkeyHex: ProBackendAPI.getServer().server.edPkHex }
       );
 

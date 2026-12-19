@@ -8,6 +8,7 @@ import { LUCIDE_ICONS_UNICODE } from '../../../icon/lucide';
 import { DebugButton } from '../components';
 import { DebugMenuPageProps, DebugMenuSection } from '../DebugMenuModal';
 import { CTAVariant } from '../../cta/types';
+import { resetInterfoldAnnouncement } from '../../cta/interfoldAnnouncement';
 
 export function CTAPlaygroundPage(props: DebugMenuPageProps) {
   const forceUpdate = useUpdate();
@@ -63,6 +64,13 @@ export function CTAPlaygroundPage(props: DebugMenuPageProps) {
           Expiring Soon
         </DebugButton>
         <DebugButton onClick={() => handleClick(CTAVariant.PRO_EXPIRED)}>Expired</DebugButton>
+        <h3 style={{ width: '100%' }}>Other CTAs</h3>
+        <DebugButton onClick={() => handleClick(CTAVariant.INTERFOLD_ANNOUNCEMENT)}>
+          Interfold Announcement
+        </DebugButton>
+        <DebugButton onClick={() => void resetInterfoldAnnouncement()}>
+          Reset Interfold Announcement (evaluated again at next start)
+        </DebugButton>
       </DebugMenuSection>
     </>
   );

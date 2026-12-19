@@ -32,6 +32,22 @@ export const getShowRecoveryPhrasePrompt = (state: StateType): boolean =>
 export const getDismissedRecoveryPhrasePrompt = (state: StateType): boolean =>
   state.settings.settingsBools[SettingsKey.dismissedRecoveryPhrasePrompt];
 
+const getViewedRecoveryPassword = (state: StateType): boolean =>
+  state.settings.settingsBools[SettingsKey.viewedRecoveryPassword];
+
+export const useViewedRecoveryPassword = () => {
+  const value = useSelector(getViewedRecoveryPassword);
+  return Boolean(value);
+};
+
+const getSentFiveMessages = (state: StateType): boolean =>
+  state.settings.settingsBools[SettingsKey.sentFiveMessages];
+
+export const useSentFiveMessages = () => {
+  const value = useSelector(getSentFiveMessages);
+  return Boolean(value);
+};
+
 export const getHideMessageRequestBanner = (state: StateType): boolean =>
   state.settings.settingsBools[SettingsKey.hideMessageRequests];
 
