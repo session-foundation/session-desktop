@@ -17,4 +17,4 @@ publicHoistPattern:
 # script builds. Remove it once Desktop uses a wrapper release whose libsession-util includes that
 # change.
 patchedDependencies:
-  libsession_util_nodejs@0.8.0: pnpm-patches/libsession_util_nodejs.patch
+  libsession_util_nodejs@0.8.1: pnpm-patches/libsession_util_nodejs.patch
