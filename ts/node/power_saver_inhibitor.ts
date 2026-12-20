@@ -28,6 +28,11 @@ export function startAppSuspensionBlocker(): void {
     return;
   }
 
+  if (inhibitProcess) {
+    // `resume` fires on every wake-up, keep a single inhibitor instead of spawning one each time
+    return;
+  }
+
   const proc = spawn(
     'systemd-inhibit',
     [
