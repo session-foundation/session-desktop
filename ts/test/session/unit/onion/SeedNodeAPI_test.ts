@@ -87,4 +87,47 @@ describe('SeedNodeAPI', () => {
       ).to.be.eq(2);
     });
   });
+
+  describe('fetchSnodePoolFromSeedNodeRetryable', () => {
+    // nothing listens on this port, so the request to the seed node always fails
+    const unreachableSeed = ['http://127.0.0.1:1/'];
+    let loadSnodePoolFromAsset: Sinon.SinonStub;
+
+    beforeEach(() => {
+      TestUtils.stubWindowLog();
+      loadSnodePoolFromAsset = Sinon.stub(SeedNodeAPI, 'loadSnodePoolFromAsset').resolves(
+        fakeSnodePoolFromSeedNode
+      );
+    });
+
+    afterEach(() => {
+      Sinon.restore();
+      TestUtils.stubWindow('sessionDataFeatureFlags', {} as any);
+      TestUtils.stubWindow('sessionBooleanFeatureFlags', {} as any);
+    });
+
+    it('falls back to the embedded list on mainnet', async () => {
+      const fetched = await SeedNodeAPI.fetchSnodePoolFromSeedNodeRetryable(unreachableSeed);
+      expect(fetched).to.deep.equal(fakeSnodePoolFromSeedNode);
+      expect(loadSnodePoolFromAsset.callCount).to.be.eq(1);
+    });
+
+    it('does not fall back to the embedded (mainnet) list on a local devnet', async () => {
+      TestUtils.stubWindow('sessionDataFeatureFlags', {
+        useLocalDevNet: unreachableSeed[0],
+      } as any);
+      await expect(
+        SeedNodeAPI.fetchSnodePoolFromSeedNodeRetryable(unreachableSeed)
+      ).to.be.rejectedWith('mainnet only');
+      expect(loadSnodePoolFromAsset.callCount).to.be.eq(0);
+    });
+
+    it('does not fall back to the embedded (mainnet) list on testnet', async () => {
+      TestUtils.stubWindow('sessionBooleanFeatureFlags', { useTestNet: true } as any);
+      await expect(
+        SeedNodeAPI.fetchSnodePoolFromSeedNodeRetryable(unreachableSeed)
+      ).to.be.rejectedWith('mainnet only');
+      expect(loadSnodePoolFromAsset.callCount).to.be.eq(0);
+    });
+  });
 });

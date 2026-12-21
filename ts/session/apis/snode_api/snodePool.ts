@@ -300,9 +300,7 @@ async function tryToGetConsensusWithSnodesWithRetries() {
   return pRetry(
     async () => {
       const commonNodes = await ServiceNodesList.getSnodePoolFromSnodes();
-      const requiredSnodesForAgreement = getDataFeatureFlag('useLocalDevNet')
-        ? 12
-        : SnodePoolConstants.requiredSnodesForAgreement;
+      const requiredSnodesForAgreement = ServiceNodesList.getRequiredSnodesForAgreement();
       if (!commonNodes || commonNodes.length < requiredSnodesForAgreement) {
         // throwing makes trigger a retry if we have some left.
         window?.log?.info(

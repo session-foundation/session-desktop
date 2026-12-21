@@ -198,7 +198,11 @@ export function getMinTimeout() {
   return 1000;
 }
 
-async function loadSnodePoolFromAsset(): Promise<SnodesFromSeed> {
+/**
+ * Load the list of snodes embedded at build time. That list is always from mainnet.
+ * Exported only for tests. This is not to be used by the app directly
+ */
+export async function loadSnodePoolFromAsset(): Promise<SnodesFromSeed> {
   return new Promise((resolve, reject) => {
     ipcRenderer.once('load-build-time-snode-pool-complete', (_event, content, fileCreatedMs) => {
       if (
@@ -291,8 +295,16 @@ export async function fetchSnodePoolFromSeedNodeRetryable(
 
     return snodes;
   } catch (e) {
+    // The embedded list only has mainnet snodes, so using it on any other network would silently
+    // move the client to mainnet.
+    if (getDataFeatureFlag('useLocalDevNet') || getFeatureFlag('useTestNet')) {
+      window.log.warn(
+        'failed to fetch from seed nodes. Not on mainnet, so not falling back to embedded list from assets'
+      );
+      throw new Error('Failed to fetch from seed nodes, and the embedded list is mainnet only');
+    }
     window.log.warn(`failed to fetch from seed nodes. Falling back to embedded list from assets`);
-    const fromAsset = await loadSnodePoolFromAsset();
+    const fromAsset = await SeedNodeAPI.loadSnodePoolFromAsset();
     if (fromAsset.length) {
       return fromAsset;
     }
