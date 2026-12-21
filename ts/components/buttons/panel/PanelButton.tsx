@@ -217,7 +217,11 @@ type PanelButtonTextBaseProps = {
 } & ({ text: TrArgs } | { label: string });
 
 export type PanelButtonSubtextProps = {
-  subText: TrArgs;
+  /**
+   * `rawText` is for copy that has no token yet: it is English only, so it must get a token before
+   * release.
+   */
+  subText: TrArgs | { rawText: string };
   subTextDataTestId: SessionDataTestId;
   subTextColorOverride?: string;
 };
@@ -269,7 +273,7 @@ export const PanelButtonTextWithSubText = (
         color={props.subTextColorOverride || props.color}
         data-testid={props.subTextDataTestId}
       >
-        <Localizer {...props.subText} />
+        {'rawText' in props.subText ? props.subText.rawText : <Localizer {...props.subText} />}
         {props.extraSubTextNode}
       </StyledSubtitle>
     </PanelButtonTextInternal>

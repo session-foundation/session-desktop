@@ -45,7 +45,7 @@ function ProBadge({ conversationId }: WithConvoId) {
     return null;
   }
   const sharedProps = {
-    dataTestId: 'pro-badge-conversation-title',
+    dataTestId: isGroupV2 ? 'group-settings-pro-badge' : 'pro-badge-conversation-title',
     iconSize: 'medium',
     style: { display: 'inline', marginInlineStart: 'var(--margins-xs)', flexShrink: 0 },
   } as const;

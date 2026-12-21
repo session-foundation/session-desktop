@@ -486,7 +486,6 @@ const handledBooleanFeatureFlags = proBooleanFlags
   .concat(debugFeatureFlags.map(({ flag: key }) => key))
   .concat([
     'proAvailable',
-    'proGroupsAvailable',
     'useTestProBackend',
     'debugLogging',
     'debugLibsessionDumps',
@@ -940,11 +939,6 @@ export const ProDebugSection = ({
             forceUpdate={forceUpdate}
             flag="useTestProBackend"
             label="Use Test Pro Backend"
-          />
-          <FlagToggle
-            forceUpdate={forceUpdate}
-            flag="proGroupsAvailable"
-            label="Pro Groups Released"
           />
           <DebugButton buttonColor={SessionButtonColor.Danger} onClick={resetProMocking}>
             Reset Pro Mocking

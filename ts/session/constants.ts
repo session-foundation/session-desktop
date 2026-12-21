@@ -103,10 +103,6 @@ export const CONVERSATION = {
  */
 export const MAX_ATTACHMENT_FILESIZE_BYTES = 10 * 1000 * 1000;
 
-export const VALIDATION = {
-  CLOSED_GROUP_SIZE_LIMIT: 100,
-};
-
 export const DEFAULT_RECENT_REACTS = ['😂', '🥰', '😢', '😡', '😮', '😈'];
 export const REACT_LIMIT = 6;
 

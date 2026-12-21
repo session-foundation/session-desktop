@@ -54,7 +54,8 @@ import {
   SessionButtonType,
 } from '../../../../basic/SessionButton';
 import { proButtonProps } from '../../../SessionCTA';
-import { getIsProGroupsAvailableMemo } from '../../../../../hooks/useIsProAvailable';
+import { useGroupsUpgradedByUs } from '../../../../../hooks/useGroupsUpgradedByUs';
+import { GroupMemberLimitCopy } from '../../../../../session/utils/GroupMemberLimitCopy';
 import { SpacerMD } from '../../../../basic/Text';
 import LIBSESSION_CONSTANTS from '../../../../../session/utils/libsession/libsession_constants';
 import { getDataFeatureFlagMemo } from '../../../../../state/ducks/types/releasedFeaturesReduxTypes';
@@ -241,6 +242,7 @@ const useCurrentUserHasExpiredProInternal = useCurrentUserHasExpiredPro;
 const useCurrentNeverHadProInternal = useCurrentNeverHadPro;
 const useIsDarkThemeInternal = useIsDarkTheme;
 const usePinnedConversationsCountInternal = usePinnedConversationsCount;
+const useGroupsUpgradedByUsInternal = useGroupsUpgradedByUs;
 
 // Trigger #4's cadence (a cross-client contract, see the constants in ducks/proBackendData.ts).
 /** How long past the `user_expiry` crossing to wait before the first refetch. */
@@ -372,9 +374,9 @@ const StatsItemContainer = styled.div`
   width: 50%;
 `;
 
-const StatsLabel = styled.div<{ disabled?: boolean }>`
+const StatsLabel = styled.div`
   font-size: var(--font-size-md);
-  color: ${props => (props.disabled ? 'var(--disabled-color)' : 'var(--text-primary-color)')};
+  color: var(--text-primary-color);
   font-weight: 700;
   cursor: default;
 `;
@@ -396,17 +398,16 @@ function ProStats() {
   const mockProGroupsUpgraded = getDataFeatureFlagMemo('mockProGroupsUpgraded');
 
   const pinnedConversations = usePinnedConversationsCountInternal();
+  const groupsUpgradedByUs = useGroupsUpgradedByUsInternal();
 
   const proLongerMessagesSent =
     mockProLongerMessagesSent ?? (Storage.get(SettingsKey.proLongerMessagesSent) || 0);
   const proBadgesSent = mockProBadgesSent ?? (Storage.get(SettingsKey.proBadgesSent) || 0);
   // those 2 are not a counter, but live based on what is stored libsession/db
   const proPinnedConversations = mockProPinnedConversations ?? (pinnedConversations || 0);
-  const proGroupsUpgraded = mockProGroupsUpgraded || 0;
+  const proGroupsUpgraded = mockProGroupsUpgraded ?? groupsUpgradedByUs;
 
   const isDarkTheme = useIsDarkThemeInternal();
-
-  const proGroupsAvailable = getIsProGroupsAvailableMemo();
 
   const userHasPro = useCurrentUserHasProInternal();
   if (!userHasPro) {
@@ -491,27 +492,23 @@ function ProStats() {
             </StatsItemContainer>
             <StatsItemContainer>
               <LucideIcon
-                iconColor={proGroupsAvailable ? 'var(--primary-color)' : 'var(--disabled-color)'}
+                iconColor="var(--primary-color)"
                 iconSize="huge"
                 unicode={LUCIDE_ICONS_UNICODE.USERS_ROUND}
               />
-              <StatsLabel disabled={!proGroupsAvailable} data-testid="pro-stats-groups-upgraded">
+              <StatsLabel data-testid="pro-stats-groups-upgraded">
                 {tr('proGroupsUpgraded', {
                   count: proGroupsUpgraded,
                   total: formatProStats(proGroupsUpgraded),
                 })}
               </StatsLabel>
               <SessionTooltip
-                content={tr('proLargerGroupsTooltip')}
+                content={GroupMemberLimitCopy.proLargerGroupsTooltip}
                 horizontalPosition="left"
                 maxContentWidth={'300px'}
                 style={{ textAlign: 'center' }}
               >
-                <LucideIcon
-                  iconSize="small"
-                  unicode={LUCIDE_ICONS_UNICODE.CIRCLE_HELP}
-                  iconColor={proGroupsAvailable ? undefined : 'var(--disabled-color)'}
-                />
+                <LucideIcon iconSize="small" unicode={LUCIDE_ICONS_UNICODE.CIRCLE_HELP} />
               </SessionTooltip>
             </StatsItemContainer>
           </StatsRowContainer>

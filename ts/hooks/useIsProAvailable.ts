@@ -3,7 +3,3 @@ import { getFeatureFlagMemo } from '../state/ducks/types/releasedFeaturesReduxTy
 export function getIsProAvailableMemo() {
   return !!getFeatureFlagMemo('proAvailable');
 }
-
-export function getIsProGroupsAvailableMemo() {
-  return !!getFeatureFlagMemo('proGroupsAvailable');
-}

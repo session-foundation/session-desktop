@@ -1,6 +1,6 @@
 import styled from 'styled-components';
 
-import type { ReactNode } from 'react';
+import type { ReactNode, SessionDataTestId } from 'react';
 import {
   PanelButton,
   PanelButtonProps,
@@ -10,16 +10,21 @@ import {
   type PanelButtonSubtextProps,
 } from './PanelButton';
 import { LucideIcon } from '../../icon/LucideIcon';
-import { SessionIcon } from '../../icon/SessionIcon';
+import { IconSizeToPxStr, SessionIcon } from '../../icon/SessionIcon';
 import type { SessionIconType } from '../../icon';
 import type { WithLucideUnicode } from '../../icon/lucide';
 import { StyledPanelButtonSeparator } from './StyledPanelButtonGroupSeparator';
 import type { TrArgs } from '../../../localization/localeTools';
+import { ProIconButton } from '../ProButton';
 
 type PanelIconButtonProps = Omit<PanelButtonProps, 'children' | 'subText' | 'subTextDataTestId'> & {
   iconElement: ReactNode;
   color?: string;
-  text: TrArgs;
+  /**
+   * `rawText` is for copy that has no token yet: it is English only, so it must get a token before
+   * release.
+   */
+  text: TrArgs | { rawText: string };
   rowReverse?: boolean;
 };
 
@@ -46,6 +51,8 @@ export const PanelIconButton = (
         }
       : undefined;
 
+  const textProps = 'rawText' in text ? { label: text.rawText } : { text };
+
   return (
     <>
       <PanelButton
@@ -59,7 +66,7 @@ export const PanelIconButton = (
           <IconContainer $rowReverse={rowReverse}>{props.iconElement}</IconContainer>
           {subTextProps ? (
             <PanelButtonTextWithSubText
-              text={text}
+              {...textProps}
               textDataTestId={props.dataTestId}
               subText={subTextProps.subText}
               subTextDataTestId={subTextProps.subTextDataTestId}
@@ -67,7 +74,7 @@ export const PanelIconButton = (
               subTextColorOverride={subTextProps.subTextColorOverride}
             />
           ) : (
-            <PanelButtonText text={text} textDataTestId={props.dataTestId} />
+            <PanelButtonText {...textProps} textDataTestId={props.dataTestId} />
           )}
         </StyledContent>
       </PanelButton>
@@ -79,6 +86,19 @@ export const PanelIconButton = (
 export const PanelIconLucideIcon = ({ unicode }: WithLucideUnicode) => {
   // we shouldn't need to provide a color here, as the Icon should match what the PanelButton color is.
   return <LucideIcon unicode={unicode} iconSize={'large'} />;
+};
+
+/**
+ * The PRO badge as a row icon. It has the small size of the badge on the "Session Pro" row of the
+ * main settings, and is centred in a box as wide as the other row icons, so that the row's text
+ * lines up with theirs. The badge is wider than that box and overflows it evenly on both sides.
+ */
+export const PanelIconProBadge = ({ dataTestId }: { dataTestId: SessionDataTestId }) => {
+  return (
+    <div style={{ width: IconSizeToPxStr.large, display: 'flex', justifyContent: 'center' }}>
+      <ProIconButton iconSize="small" onClick={undefined} dataTestId={dataTestId} />
+    </div>
+  );
 };
 
 export const PanelIconSessionLegacyIcon = ({

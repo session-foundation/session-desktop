@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type SessionDataTestId } from 'react';
 import { getAppDispatch } from '../../state/dispatch';
 import { useLastMessage } from '../../hooks/useParamSelector';
 import { updateConversationInteractionState } from '../../interactions/conversationInteractions';
@@ -23,6 +23,12 @@ export type SessionConfirmDialogProps = {
   i18nMessage?: TrArgs;
   title?: TrArgs;
   /**
+   * Used instead of `title` and `i18nMessage` for copy that has no token yet: it is English only,
+   * so it must get a token before release.
+   */
+  rawTitle?: string;
+  rawMessage?: string;
+  /**
    * Warning message to display in the modal
    */
   warningMessage?: TrArgs;
@@ -43,6 +49,10 @@ export type SessionConfirmDialogProps = {
   onClickCancel?: () => Promise<unknown> | unknown;
 
   okText: TrArgs;
+  /**
+   * Replaces the OK button's generic test id where UI tests need to tell this confirmation apart.
+   */
+  okDataTestId?: SessionDataTestId;
   cancelText?: TrArgs;
   hideCancel?: boolean;
   okTheme?: SessionButtonColor;
@@ -131,16 +141,13 @@ export const SessionConfirm = (props: SessionConfirmDialogProps) => {
     window.inboxStore?.dispatch(updateConfirmModal(null));
   };
 
+  const titleText = title ? tr(title.token, messageArgsToArgsOnly(title)) : props.rawTitle;
+
   return (
     <SessionWrapperModal
       modalId="confirmModal"
       headerChildren={
-        title ? (
-          <ModalBasicHeader
-            title={tr(title.token, messageArgsToArgsOnly(title))}
-            showExitIcon={showExitIcon}
-          />
-        ) : null
+        titleText ? <ModalBasicHeader title={titleText} showExitIcon={showExitIcon} /> : null
       }
       onClose={() => {
         void onClickClose?.();
@@ -154,7 +161,7 @@ export const SessionConfirm = (props: SessionConfirmDialogProps) => {
             fontWeight={500}
             onClick={onClickOkHandler}
             margin={'var(--margins-xs)'}
-            dataTestId="session-confirm-ok-button"
+            dataTestId={props.okDataTestId ?? 'session-confirm-ok-button'}
             disabled={isLoading}
           />
           {!hideCancel && (
@@ -175,6 +182,8 @@ export const SessionConfirm = (props: SessionConfirmDialogProps) => {
       <ModalFlexContainer>
         {i18nMessage ? (
           <ModalDescription dataTestId="modal-description" localizerProps={i18nMessage} />
+        ) : props.rawMessage ? (
+          <ModalDescription dataTestId="modal-description" rawText={props.rawMessage} />
         ) : null}
 
         {props.warningMessage ? (
