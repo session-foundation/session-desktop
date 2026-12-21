@@ -25,10 +25,16 @@ const minSnodePoolCountBeforeRefreshFromSnodes = minSnodePoolCount * 2;
  */
 const requiredSnodesForAgreement = 24;
 
+/**
+ * Same as `requiredSnodesForAgreement`, but for a local devnet, which can be a lot smaller.
+ */
+const requiredSnodesForAgreementLocalDevNet = 12;
+
 export const SnodePoolConstants = {
   // constants
   minSnodePoolCount,
   minSnodePoolCountBeforeRefreshFromSnodes,
   requiredSnodesForAgreement,
+  requiredSnodesForAgreementLocalDevNet,
   minSwarmSnodeCount,
 };
