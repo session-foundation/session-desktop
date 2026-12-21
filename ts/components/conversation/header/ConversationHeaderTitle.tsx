@@ -164,6 +164,39 @@ const StyledName = styled.span`
   text-overflow: ellipsis;
 `;
 
+const StyledGroupMemberCount = styled.span`
+  flex-shrink: 0;
+  font-weight: 400;
+  color: var(--text-secondary-color);
+`;
+
+/**
+ * The number of members of the selected group, always visible next to its name.
+ * Only groups have a member list that we can read. A community only shares how many users are active,
+ * and that is already part of the subtitles.
+ */
+export const GroupMemberCount = () => {
+  // Note: this is 0 for anything but a group
+  const count = useSelectedMembersCount();
+  const isKickedFromGroup = useSelectedIsKickedFromGroup();
+
+  if (!count || isKickedFromGroup) {
+    return null;
+  }
+
+  const label = tr('members', { count });
+
+  return (
+    <StyledGroupMemberCount
+      title={label}
+      aria-label={label}
+      data-testid="header-group-member-count"
+    >
+      ({count})
+    </StyledGroupMemberCount>
+  );
+};
+
 // NOTE: [react-compiler] this has to live here for the hook to be identified as static
 function useConversationHeaderTitleInternal() {
   const convoId = useSelectedConversationKey();
@@ -291,6 +324,7 @@ export const ConversationHeaderTitle = ({ showSubtitle }: { showSubtitle: boolea
             data-testid="header-conversation-name"
           >
             <StyledName>{displayName}</StyledName>
+            <GroupMemberCount />
             {showPro.show ? (
               <ProIconButton
                 dataTestId="pro-badge-conversation-header"
