@@ -130,6 +130,10 @@ export class VisibleMessage extends DataMessageWithProfile {
     this.syncTarget = params.syncTarget;
   }
 
+  protected override isSyncCopy(): boolean {
+    return !!this.syncTarget;
+  }
+
   public override contentProto(): SignalService.Content {
     // Note: we need to forward the stored proMessage here to the super contentProto()
     return super.contentProto();

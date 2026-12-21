@@ -76,6 +76,7 @@ import { formatNumber } from '../../../../../util/i18n/formatting/generics';
 import { NetworkTime } from '../../../../../util/NetworkTime';
 import { DURATION } from '../../../../../session/constants';
 import { proBackendDataActions } from '../../../../../state/ducks/proBackendData';
+import { manageRowTapResult, showsCancelRow } from './manageProRows';
 
 type ProSettingsModalState = {
   fromCTA?: boolean;
@@ -884,11 +885,45 @@ function ProFeatures({ state }: SectionProps) {
 
 function ManageProCurrentAccess({ state }: SectionProps) {
   const dispatch = getAppDispatch();
-  const { data } = useProBackendProStatusInternal();
+  const { data, isError } = useProBackendProStatusInternal();
   const userHasPro = useCurrentUserHasProInternal();
-  if (!userHasPro) {
+  const backendErrorButtons = useBackendErrorDialogButtons();
+  // While a refund is being processed there is nothing left to cancel or refund, so the section is
+  // hidden, as it is on iOS and Android. The Update row shows the refund's progress instead.
+  if (!userHasPro || data.isProcessingRefund) {
     return null;
   }
+
+  const openPage = (nonOriginatingVariant: 'cancel' | 'refund') => {
+    const result = manageRowTapResult({
+      row: nonOriginatingVariant,
+      provider: data.provider,
+      isError,
+    });
+    if (result !== 'page') {
+      dispatch(
+        result === 'errorDialog'
+          ? updateLocalizedPopupDialog({
+              title: { token: 'proAccessError' },
+              description: { token: 'proAccessNetworkLoadError' },
+              overrideButtons: backendErrorButtons,
+            })
+          : updateLocalizedPopupDialog({
+              title: { token: 'proAccessLoading' },
+              description: { token: 'proAccessLoadingDescription' },
+            })
+      );
+      return;
+    }
+    dispatch(
+      userSettingsModal({
+        userSettingsPage: 'proNonOriginating',
+        nonOriginatingVariant,
+        overrideBackAction: state.returnToThisModalAction,
+        centerAlign: nonOriginatingVariant === 'cancel' ? state.centerAlign : undefined,
+      })
+    );
+  };
 
   return (
     <SectionFlexContainer>
@@ -897,20 +932,15 @@ function ManageProCurrentAccess({ state }: SectionProps) {
         dataTestId="pro-settings-manage-header"
       />
       <PanelButtonGroup>
-        {data.autoRenew ? (
+        {showsCancelRow({
+          hasPro: userHasPro,
+          autoRenewing: data.autoRenewFromConfig,
+          isProcessingRefund: data.isProcessingRefund,
+        }) ? (
           <PanelIconButton
             text={{ token: 'cancelAccess' }}
             dataTestId="cancel-pro-button"
-            onClick={() => {
-              dispatch(
-                userSettingsModal({
-                  userSettingsPage: 'proNonOriginating',
-                  nonOriginatingVariant: 'cancel',
-                  overrideBackAction: state.returnToThisModalAction,
-                  centerAlign: state.centerAlign,
-                })
-              );
-            }}
+            onClick={() => openPage('cancel')}
             color={'var(--danger-color)'}
             iconElement={<PanelIconLucideIcon unicode={LUCIDE_ICONS_UNICODE.CIRCLE_X} />}
             rowReverse
@@ -919,15 +949,7 @@ function ManageProCurrentAccess({ state }: SectionProps) {
         <PanelIconButton
           text={{ token: 'requestRefund' }}
           dataTestId="request-refund-button"
-          onClick={() => {
-            dispatch(
-              userSettingsModal({
-                userSettingsPage: 'proNonOriginating',
-                nonOriginatingVariant: 'refund',
-                overrideBackAction: state.returnToThisModalAction,
-              })
-            );
-          }}
+          onClick={() => openPage('refund')}
           color={'var(--danger-color)'}
           iconElement={<PanelIconLucideIcon unicode={LUCIDE_ICONS_UNICODE.CIRCLE_ALERT} />}
           rowReverse

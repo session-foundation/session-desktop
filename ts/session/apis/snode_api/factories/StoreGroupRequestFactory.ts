@@ -40,19 +40,20 @@ async function makeGroupMessageSubRequest(
   const groupEncKeyHex = await MetaGroupWrapperActions.keyGetEncryptionKeyHex(groupPk);
   const senderEd25519Seed = await UserUtils.getUserEd25519Seed();
 
-  const proRotatingPrivateKey = await UserUtils.getProRotatingPrivateKeyHex();
-  const { encryptedData } = await MultiEncryptWrapperActions.encryptForGroup(
-    compactedMessages.map(m => {
+  const toEncrypt = await Promise.all(
+    compactedMessages.map(async m => {
+      const plaintext = m.plainTextBuffer();
       return {
-        plaintext: m.plainTextBuffer(),
+        plaintext,
         sentTimestampMs: m.createAtNetworkTimestamp,
         groupEd25519Pubkey: m.destination,
         groupEncKey: groupEncKeyHex,
         senderEd25519Seed,
-        proRotatingEd25519PrivKey: proRotatingPrivateKey,
+        proRotatingEd25519PrivKey: await UserUtils.getProRotatingPrivateKeyHexForContent(plaintext),
       };
     })
   );
+  const { encryptedData } = await MultiEncryptWrapperActions.encryptForGroup(toEncrypt);
 
   if (encryptedData.length !== compactedMessages.length) {
     throw new Error(

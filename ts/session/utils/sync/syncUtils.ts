@@ -15,6 +15,7 @@ import {
 import { UserSync } from '../job_runners/jobs/UserSyncJob';
 import { longOrNumberToNumber } from '../../../types/long/longOrNumberToNumber';
 import type { Reaction } from '../../../types/Reaction';
+import type { OutgoingUserProfile } from '../../../types/message';
 
 export const forceSyncConfigurationNowIfNeeded = async (waitForMessageSent = false) => {
   return new Promise(resolve => {
@@ -47,7 +48,8 @@ const buildSyncVisibleMessage = (
   createAtNetworkTimestamp: number,
   syncTarget: string,
   expireUpdate: DisappearingMessageUpdate,
-  proMessage: SignalService.ProMessage | null | undefined
+  proMessage: SignalService.ProMessage | null | undefined,
+  userProfile: OutgoingUserProfile | null
 ) => {
   const body = dataMessage.body || undefined;
 
@@ -99,7 +101,7 @@ const buildSyncVisibleMessage = (
     quote,
     preview,
     reaction,
-    userProfile: null, // this is a synced message, so we do not need to include the userProfile
+    userProfile,
     syncTarget,
     communityInvitation,
     expireTimer: expireUpdate.expirationTimer,
@@ -137,7 +139,13 @@ export const buildSyncMessage = (
   syncTarget: string,
   sentTimestamp: number,
   expireUpdate: DisappearingMessageUpdate,
-  proMessage: SignalService.ProMessage | null | undefined
+  proMessage: SignalService.ProMessage | null | undefined,
+  /**
+   * The profile to include, or null for none. A copy of a message sent to someone else needs no profile,
+   * but a message to Note to Self is sent only as this copy, so it carries our profile like any other
+   * message we send.
+   */
+  userProfile: OutgoingUserProfile | null
 ): VisibleMessage | ExpirationTimerUpdateMessage | null => {
   if (!(dataMessage instanceof SignalService.DataMessage)) {
     throw new Error('buildSyncMessage with something else than a DataMessage');
@@ -146,7 +154,6 @@ export const buildSyncMessage = (
   if (!sentTimestamp || !isNumber(sentTimestamp)) {
     throw new Error('Tried to build a sync message without a sentTimestamp');
   }
-  // don't include our profileKey on syncing message. This is to be done through libsession now
   const timestamp = longOrNumberToNumber(sentTimestamp);
 
   if (
@@ -169,7 +176,8 @@ export const buildSyncMessage = (
     timestamp,
     syncTarget,
     expireUpdate,
-    proMessage
+    proMessage,
+    userProfile
   );
   return visibleSyncMessage;
 };

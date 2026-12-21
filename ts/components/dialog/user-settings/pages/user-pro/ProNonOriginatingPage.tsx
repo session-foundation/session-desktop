@@ -21,7 +21,6 @@ import { ProWrapperActions } from '../../../../../webworker/workers/browser/libs
 import { proButtonProps } from '../../../SessionCTA';
 import { Flex } from '../../../../basic/Flex';
 import type { ProNonOriginatingPageVariant } from '../../../../../types/ReduxTypes';
-import { useCurrentNeverHadPro } from '../../../../../hooks/useHasPro';
 import LIBSESSION_CONSTANTS from '../../../../../session/utils/libsession/libsession_constants';
 import { ProPaymentProvider } from '../../../../../session/apis/pro_backend_api/types';
 import {
@@ -29,6 +28,7 @@ import {
   type ProcessedProStatus,
 } from '../../../../../state/selectors/proBackendData';
 import { userSettingsModal } from '../../../../../state/ducks/modalDialog';
+import { isStfGrant, nonOriginatingVariantForProvider } from './stfGrant';
 
 type VariantPageProps = {
   variant: ProNonOriginatingPageVariant;
@@ -57,7 +57,6 @@ async function openProviderUrl(
     showLinkVisitWarningDialog(url, dispatch);
   }
 }
-const useCurrentNeverHadProLocal = useCurrentNeverHadPro;
 
 /**
  * For some texts, we want `Apple website` for apple but `Google Play Store website` for google...
@@ -244,8 +243,7 @@ function ProInfoBlockDevice({ textElement }: { textElement: ReactNode }) {
   );
 }
 
-function ProInfoBlockDeviceLinked() {
-  const hasNeverHadPro = useCurrentNeverHadProLocal();
+function ProInfoBlockDeviceLinked({ variant }: { variant: 'upgrade' | 'renew' }) {
   const proStores = useProStoresList();
 
   return (
@@ -255,7 +253,7 @@ function ProInfoBlockDeviceLinked() {
         <ProInfoBlockText>
           <strong>{tr('onLinkedDevice')}</strong>
           <Localizer
-            token={hasNeverHadPro ? 'proUpgradeDesktopLinked' : 'proRenewDesktopLinked'}
+            token={variant === 'upgrade' ? 'proUpgradeDesktopLinked' : 'proRenewDesktopLinked'}
             pro_stores={proStores}
             htmlArgs={['pro_stores']}
           />
@@ -304,7 +302,7 @@ function ProInfoBlockLayout({
   titleElement: ReactNode;
   descriptionElement: ReactNode;
   descriptionOnClick?: () => void;
-  subtitleElement: ReactNode;
+  subtitleElement?: ReactNode;
   blockItems: ReactNode;
 }) {
   return (
@@ -323,7 +321,9 @@ function ProInfoBlockLayout({
       >
         {descriptionElement}
       </ProInfoBlockDescription>
-      <ProInfoBlockSectionSubtitle>{subtitleElement}</ProInfoBlockSectionSubtitle>
+      {subtitleElement ? (
+        <ProInfoBlockSectionSubtitle>{subtitleElement}</ProInfoBlockSectionSubtitle>
+      ) : null}
       <PanelButtonGroup
         containerStyle={{ marginBlock: 'var(--margins-xs)', gap: 'var(--margins-sm)' }}
       >
@@ -353,7 +353,7 @@ function ProInfoBlockUpgrade() {
       subtitleElement={
         <ProInfoBlockSectionSubtitle>{tr('proUpgradeOption')}</ProInfoBlockSectionSubtitle>
       }
-      blockItems={<ProInfoBlockDeviceLinked />}
+      blockItems={<ProInfoBlockDeviceLinked variant="upgrade" />}
     />
   );
 }
@@ -407,6 +407,9 @@ function ProInfoBlockRenew() {
   const { data } = useProBackendProStatusLocal();
   const storeOrPlatform = useStoreOrPlatformFromProvider(data);
   const proStores = useProStoresList();
+  // A grant has no website to renew on, which leaves only the linked device. No string says "one way to
+  // renew", so that case has no subtitle.
+  const offersWebsite = !isStfGrant(data.provider);
 
   return (
     <ProInfoBlockLayout
@@ -423,23 +426,27 @@ function ProInfoBlockRenew() {
         showLinkVisitWarningDialog(LIBSESSION_CONSTANTS.LIBSESSION_PRO_URLS.roadmap, dispatch)
       }
       subtitleElement={
-        <ProInfoBlockSectionSubtitle>
-          {tr('proOptionsTwoRenewalSubtitle')}
-        </ProInfoBlockSectionSubtitle>
+        offersWebsite ? (
+          <ProInfoBlockSectionSubtitle>
+            {tr('proOptionsTwoRenewalSubtitle')}
+          </ProInfoBlockSectionSubtitle>
+        ) : null
       }
       blockItems={
         <>
-          <ProInfoBlockDeviceLinked />
-          <ProInfoBlockWebsite
-            titleType="onThe"
-            textElement={
-              <Localizer
-                token="proAccessRenewPlatformStoreWebsite"
-                platform_store={storeOrPlatform}
-                platform_account={data.providerConstants.platform_account}
-              />
-            }
-          />
+          <ProInfoBlockDeviceLinked variant="renew" />
+          {offersWebsite ? (
+            <ProInfoBlockWebsite
+              titleType="onThe"
+              textElement={
+                <Localizer
+                  token="proAccessRenewPlatformStoreWebsite"
+                  platform_store={storeOrPlatform}
+                  platform_account={data.providerConstants.platform_account}
+                />
+              }
+            />
+          ) : null}
         </>
       }
     />
@@ -520,24 +527,14 @@ function ProInfoBlockRefundSessionSupport() {
   );
 }
 
-function ProInfoBlockRefundGooglePlay() {
-  const { data } = useProBackendProStatusLocal();
-  return (
-    <PanelButtonGroup containerStyle={containerStyle} dataTestId="pro-screen-refund-store-policies">
-      <ProInfoBlockRefundTitle>
-        <Localizer token="proRefunding" />
-      </ProInfoBlockRefundTitle>
-      <Localizer token="proRefundRequestStorePolicies" platform={data.providerConstants.platform} />
-      <ProInfoBlockRefundTitle>
-        <Localizer token="important" />
-      </ProInfoBlockRefundTitle>
-      <Localizer token="proImportantDescription" />
-    </PanelButtonGroup>
-  );
-}
-
+/**
+ * Renders the refund options for a store plan while the store's refund window is open. The store
+ * decides the refund and shows only the purchases of the account that is signed in, so the page tells
+ * the user which account to use.
+ */
 function ProInfoBlockRefundIOS() {
   const { data } = useProBackendProStatusLocal();
+  const storeOrPlatform = useStoreOrPlatformFromProvider(data);
   return (
     <ProInfoBlockLayout
       dataTestId="pro-screen-refund-platform-account"
@@ -568,7 +565,7 @@ function ProInfoBlockRefundIOS() {
             textElement={
               <Localizer
                 token="requestRefundPlatformWebsite"
-                platform={data.providerConstants.platform}
+                platform={storeOrPlatform}
                 platform_account={data.providerConstants.platform_account}
               />
             }
@@ -588,9 +585,8 @@ function ProInfoBlockRefund() {
 
   switch (data.provider) {
     case ProPaymentProvider.AppStore:
-      return <ProInfoBlockRefundIOS />;
     case ProPaymentProvider.GooglePlay:
-      return <ProInfoBlockRefundGooglePlay />;
+      return <ProInfoBlockRefundIOS />;
     default:
       // STF, none (''), or an unknown/future provider slug -> the Session-support refund flow.
       return <ProInfoBlockRefundSessionSupport />;
@@ -685,6 +681,9 @@ function ProPageButtonRefund() {
   const dispatch = getAppDispatch();
   const { data } = useProBackendProStatusLocal();
   const storeOrPlatform = useStoreOrPlatformFromProvider(data);
+  // A grant has no store website to open, so its refund always goes through Session Support, which is
+  // also what the text above the button says for a grant.
+  const opensStoreWebsite = data.isPlatformRefundAvailable && !isStfGrant(data.provider);
   return (
     <SessionButton
       {...proButtonProps}
@@ -696,20 +695,20 @@ function ProPageButtonRefund() {
         //
         // The window is what decides who can act: while it is open the store takes the request, and
         // once it closes only Session can, which is what the copy beside this button promises.
-        // The quick-refund link is Google Play's: it redirects into the Play store, so it is only a
-        // usable route for a plan bought there. An App Store plan reports its window as open for the
-        // whole subscription, so gating on the window alone would send an Apple subscriber to the
+        // The quick-refund link is Google Play's: it redirects to Google's web refund form, so it is
+        // only a usable route for a plan bought there. An App Store plan reports its window as open for
+        // the whole subscription, so gating on the window alone would send an Apple subscriber to the
         // wrong store's refund flow.
-        if (data.isPlatformRefundAvailable) {
+        if (opensStoreWebsite) {
           // libsession's own per-provider value. Note the slot: for Google Play its
-          // `refund_support_url` IS the Session short link that redirects into the Play store, so the
-          // url wanted for the window-OPEN route sits under libsession's "support" name.
+          // `refund_support_url` IS the Session short link that redirects to Google's web refund form,
+          // so the url wanted for the window-OPEN route sits under libsession's "support" name.
           //
-          // No provider check on top of the window: `providerUrls` is looked up by the ORIGINATING
-          // provider, so an App Store plan yields Apple's own refund page here rather than the
-          // Play-store link. Checking the provider as well would replace that correct page with
-          // Session's form — and Apple's two refund urls are the same value, so the window is the only
-          // thing that can distinguish anything for it.
+          // No store check on top of the window, beyond leaving out a grant, which has no store:
+          // `providerUrls` is looked up by the ORIGINATING provider, so an App Store plan yields Apple's
+          // own refund page here rather than the Play-store link. Checking the store as well would
+          // replace that correct page with Session's form — and Apple's two refund urls are the same
+          // value, so the window is the only thing that can distinguish anything for it.
           void openProviderUrl(data.provider, u => u.refundSupportUrl, dispatch);
           return;
         }
@@ -717,7 +716,7 @@ function ProPageButtonRefund() {
       }}
       dataTestId="pro-open-platform-website-button"
     >
-      {data.isPlatformRefundAvailable ? (
+      {opensStoreWebsite ? (
         <Localizer token="openPlatformWebsite" platform={storeOrPlatform} />
       ) : (
         <Localizer token="requestRefund" />
@@ -748,11 +747,14 @@ function ProPageButtonRefundRequested() {
 }
 
 function ProPageButton({ variant }: VariantPageProps) {
+  const { data } = useProBackendProStatusLocal();
   switch (variant) {
     case 'upgrade':
       return null;
-    case 'update':
     case 'renew':
+      // A grant has no website to renew on, so there is nothing for the button to open.
+      return isStfGrant(data.provider) ? null : <ProPageButtonUpdate />;
+    case 'update':
       return <ProPageButtonUpdate />;
     case 'cancel':
       return <ProPageButtonCancel />;
@@ -773,6 +775,10 @@ export function ProNonOriginatingPage(modalState: {
 }) {
   const backAction = useUserSettingsBackAction(modalState);
   const closeAction = useUserSettingsCloseAction(modalState);
+  // Called directly rather than through `useProBackendProStatusLocal`: here the React compiler reads the alias
+  // as a hook passed around as a value and refuses to compile this component, which fails `build-compile`.
+  const { data } = useProBackendProStatus();
+  const variant = nonOriginatingVariantForProvider(modalState.nonOriginatingVariant, data.provider);
 
   return (
     <UserSettingsModalContainer
@@ -793,9 +799,9 @@ export function ProNonOriginatingPage(modalState: {
       centerAlign={modalState.centerAlign}
     >
       <ModalFlexContainer>
-        <ProPageHero variant={modalState.nonOriginatingVariant} />
-        <ProInfoBlock variant={modalState.nonOriginatingVariant} />
-        <ProPageButton variant={modalState.nonOriginatingVariant} />
+        <ProPageHero variant={variant} />
+        <ProInfoBlock variant={variant} />
+        <ProPageButton variant={variant} />
       </ModalFlexContainer>
     </UserSettingsModalContainer>
   );

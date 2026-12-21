@@ -70,6 +70,10 @@ export function pushCopiedToClipBoard() {
   pushToastInfo('copiedToClipboard', tStripped('copied'));
 }
 
+export function pushCheckingProStatus() {
+  pushToastInfo('checkingProStatus', tStripped('checkingProStatusContinue'));
+}
+
 export function pushRestartNeeded() {
   pushToastInfo('restartNeeded', tStripped('settingsRestartDescription'));
 }

@@ -1,6 +1,22 @@
 import { padStart } from 'lodash';
 import { SessionIconType } from '../components/icon/Icons';
 
+/**
+ * The longest delay `setTimeout` honours. The delay is stored as a signed 32-bit integer, and a timer
+ * given a longer delay (about 24.9 days or more) fires at once instead of waiting.
+ */
+export const MAX_TIMEOUT_DELAY_MS = 2 ** 31 - 1;
+
+/**
+ * Returns `delayMs` limited to the range `setTimeout` honours, with a negative delay raised to zero.
+ *
+ * A timer armed with a delay that was cut to the ceiling fires before the instant it was meant for, so
+ * its callback must re-derive the instant and re-arm instead of acting.
+ */
+export function clampTimeoutDelay(delayMs: number): number {
+  return Math.min(Math.max(delayMs, 0), MAX_TIMEOUT_DELAY_MS);
+}
+
 export function getIncrement(length: number): number {
   if (length < 0) {
     return 1000;
