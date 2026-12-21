@@ -25,6 +25,7 @@ import { tr } from '../../../localization/localeTools';
 import { useShowProBadgeFor } from '../../../hooks/useHasPro';
 import { useProBadgeOnClickCb } from '../../menuAndSettingsHooks/useProBadgeOnClickCb';
 import { ProIconButton } from '../../buttons/ProButton';
+import { MemberCount } from '../../basic/MemberCount';
 import { clampNumber } from '../../../util/maths';
 
 export type SubtitleStrings = Record<string, string> & {
@@ -164,6 +165,23 @@ const StyledName = styled.span`
   text-overflow: ellipsis;
 `;
 
+/**
+ * The number of members of the selected group, always visible next to its name.
+ * Only groups have a member list that we can read. A community only shares how many users are active,
+ * and that is already part of the subtitles.
+ */
+export const GroupMemberCount = () => {
+  // Note: this is 0 for anything but a group
+  const count = useSelectedMembersCount();
+  const isKickedFromGroup = useSelectedIsKickedFromGroup();
+
+  if (isKickedFromGroup) {
+    return null;
+  }
+
+  return <MemberCount count={count} dataTestId="header-group-member-count" />;
+};
+
 // NOTE: [react-compiler] this has to live here for the hook to be identified as static
 function useConversationHeaderTitleInternal() {
   const convoId = useSelectedConversationKey();
@@ -291,6 +309,7 @@ export const ConversationHeaderTitle = ({ showSubtitle }: { showSubtitle: boolea
             data-testid="header-conversation-name"
           >
             <StyledName>{displayName}</StyledName>
+            <GroupMemberCount />
             {showPro.show ? (
               <ProIconButton
                 dataTestId="pro-badge-conversation-header"

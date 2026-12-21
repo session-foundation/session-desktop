@@ -8,6 +8,7 @@ import { updateGroupMembersModal } from '../../state/ducks/modalDialog';
 import { MemberListItem } from '../MemberListItem';
 import { SessionButton, SessionButtonColor, SessionButtonType } from '../basic/SessionButton';
 import { SpacerLG } from '../basic/Text';
+import { MemberCount } from '../basic/MemberCount';
 
 import {
   useGroupAdmins,
@@ -199,7 +200,17 @@ export const UpdateGroupMembersDialog = (props: Props) => {
     <SessionWrapperModal
       modalId="groupMembersModal"
       headerChildren={
-        <ModalBasicHeader title={tr(weAreAdmin ? 'manageMembers' : 'groupMembers')} />
+        <ModalBasicHeader
+          title={
+            <>
+              {tr(weAreAdmin ? 'manageMembers' : 'groupMembers')}{' '}
+              <MemberCount
+                count={existingMembers.length}
+                dataTestId="group-members-dialog-member-count"
+              />
+            </>
+          }
+        />
       }
       onClose={closeDialog}
       $contentMinWidth={WrapperModalWidth.wide}

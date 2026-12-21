@@ -290,6 +290,8 @@ declare module 'react' {
     | 'display-name'
     | 'control-message'
     | 'header-conversation-name'
+    | 'header-group-member-count'
+    | 'group-members-dialog-member-count'
     | 'disappear-messages-type-and-time'
     | 'message-input-text-area'
     | 'messages-container'
