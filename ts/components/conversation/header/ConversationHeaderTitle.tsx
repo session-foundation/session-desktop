@@ -25,6 +25,7 @@ import { tr } from '../../../localization/localeTools';
 import { useShowProBadgeFor } from '../../../hooks/useHasPro';
 import { useProBadgeOnClickCb } from '../../menuAndSettingsHooks/useProBadgeOnClickCb';
 import { ProIconButton } from '../../buttons/ProButton';
+import { MemberCount } from '../../basic/MemberCount';
 import { clampNumber } from '../../../util/maths';
 
 export type SubtitleStrings = Record<string, string> & {
@@ -164,12 +165,6 @@ const StyledName = styled.span`
   text-overflow: ellipsis;
 `;
 
-const StyledGroupMemberCount = styled.span`
-  flex-shrink: 0;
-  font-weight: 400;
-  color: var(--text-secondary-color);
-`;
-
 /**
  * The number of members of the selected group, always visible next to its name.
  * Only groups have a member list that we can read. A community only shares how many users are active,
@@ -180,21 +175,11 @@ export const GroupMemberCount = () => {
   const count = useSelectedMembersCount();
   const isKickedFromGroup = useSelectedIsKickedFromGroup();
 
-  if (!count || isKickedFromGroup) {
+  if (isKickedFromGroup) {
     return null;
   }
 
-  const label = tr('members', { count });
-
-  return (
-    <StyledGroupMemberCount
-      title={label}
-      aria-label={label}
-      data-testid="header-group-member-count"
-    >
-      ({count})
-    </StyledGroupMemberCount>
-  );
+  return <MemberCount count={count} dataTestId="header-group-member-count" />;
 };
 
 // NOTE: [react-compiler] this has to live here for the hook to be identified as static
